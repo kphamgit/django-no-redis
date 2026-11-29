@@ -244,7 +244,7 @@ class QuestionCreateView(generics.ListCreateAPIView):
                 if self.request.data.get('content_language') in ['en', 'fr']:
                     scrambled_words = self.request.data.get('content').split("/")  # Assuming the content is a comma-separated string of scrambled words
                     for word in scrambled_words:
-                        synthesize_azure_audio(word, language=self.request.data.get('content_language', 'en'))
+                        make_word_audio(word, self.request.data.get('content_language', 'en'))
                     
             if self.request.data.get('format') == '2':   # button_select or button_select_cloze
                 if (self.request.data.get('content_language') in ['en', 'fr']):
@@ -252,7 +252,7 @@ class QuestionCreateView(generics.ListCreateAPIView):
                     if cloze_options:
                         cloze_options_list = cloze_options.split("/")
                         for option in cloze_options_list:
-                            synthesize_azure_audio(option, language=self.request.data.get('content_language', 'en'))
+                            make_word_audio(option, self.request.data.get('content_language', 'en'))
                         
         else:
             print(serializer.errors)
@@ -572,7 +572,7 @@ class QuestionEditView(generics.RetrieveUpdateAPIView):
                 if self.request.data.get('content_language') in ['en', 'fr']:
                     scrambled_words = self.request.data.get('content').split("/")  # Assuming the content is a comma-separated string of scrambled words
                     for word in scrambled_words:
-                        synthesize_azure_audio(word, language=self.request.data.get('content_language', 'en'))
+                        make_word_audio(word, self.request.data.get('content_language', 'en'))
                     
             if self.request.data.get('format') == '2':   # button_select or button_select_cloze
                 if (self.request.data.get('content_language') in ['en', 'fr']):
@@ -580,7 +580,7 @@ class QuestionEditView(generics.RetrieveUpdateAPIView):
                     if cloze_options:
                         cloze_options_list = cloze_options.split("/")
                         for option in cloze_options_list:
-                            synthesize_azure_audio(option, language=self.request.data.get('content_language', 'en'))
+                            make_word_audio(option, self.request.data.get('content_language', 'en'))
             
 
         else:
@@ -1178,6 +1178,20 @@ def delete_dictionary_entry(request):
     except Exception as e:
         return Response({'error': str(e)}, status=500)
     
+def make_word_audio(word, language="en"):
+    """Audio for a word students click in a question: the ElevenLabs default voice (Matilda) for
+    English (english/word_audio.py), the Azure French voice ("fr_<word>.mp3") for French. A failure
+    is printed, not raised, so the question is still saved."""
+    try:
+        if language == "fr":
+            synthesize_azure_audio(word, language="fr")
+        else:
+            from .word_audio import create_word_audio
+            create_word_audio(word)
+    except Exception as e:
+        print(f"make_word_audio failed for {word!r}:", e)
+
+
 def _can_add_dictionary_entry(user):
     """Only staff (teachers/admins) or users whose profile has student_staff=True may add
     entries to the dictionary. Everyone else can search/read only."""

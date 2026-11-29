@@ -432,9 +432,13 @@ def shadowing_send(request):
     reference_file may be left out for a connected-speech-only exercise (targeted words, no
     stress words): the linking check doesn't use the reference voice. The exercise then has
     s3_key "" and the students get audio_url null (nothing to listen to).
+    mode: "shadowing" (default: the students hear the reference, then repeat) or "speaking" (Send
+    For Speaking: the same exercise, but the students get audio_url null, so no Play button, and
+    say the sentence on their own; the reference is still kept for scoring).
     Returns {shadowing_id, audio_url}."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
+    mode = "speaking" if request.data.get("mode") == "speaking" else "shadowing"
     reference = request.FILES.get("reference_file")
     sentence = _clean_sentence(request.data.get("sentence"))
     if not sentence:
@@ -458,6 +462,7 @@ def shadowing_send(request):
         "tts": _tts_from(request.data),
         "s3_key": s3_key,
         "sent_at": timezone.now().isoformat(),
+        "mode": mode,
         "options": _options_from(request.data),
     }
     settings.R_CONN.set(_exercise_key(shadowing_id), json.dumps(exercise), ex=EXERCISE_TTL_SECONDS)
@@ -471,7 +476,9 @@ def shadowing_send(request):
         "content": {
             "shadowing_id": shadowing_id,
             "sentence": sentence,
-            "audio_url": audio_url,
+            "mode": mode,
+            # Speaking: nothing to listen to (the reference only serves the scoring).
+            "audio_url": None if mode == "speaking" else audio_url,
             # So the students know before recording which words are checked: the stress words
             # (melody) and the targeted words, each of which should link to the next word.
             "stress_words": _word_list(exercise["options"]["stress_words"]),

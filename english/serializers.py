@@ -4,6 +4,7 @@ from api.models import Audio, Unit, Quiz, Question, Card, Category, Level, Video
 from django.contrib.auth.models import User
 import json
 from .utils import hyphenation, respell_in_vietnamese
+from .word_audio import word_key
 
 class AudioSerializer(serializers.ModelSerializer):
     """An audio as the API returns it: the p2p-voice-chat server's shape, plus made_for,
@@ -196,7 +197,14 @@ class DictEntrySerializer(serializers.ModelSerializer):
     part_of_speeches = PartOfSpeechSerializer(many=True)  # Use the nested serializer
     class Meta:
         model = DictEntry
-        fields = ["head_word", "hyphenated", "source", "part_of_speeches"]
+        fields = ["head_word", "hyphenated", "source", "audio_voices", "audio_key", "part_of_speeches"]
+        extra_kwargs = {"audio_voices": {"read_only": True}}
+
+    # The word's audio file name (no ".mp3"): elevenlabs/<voice>/<audio_key>.mp3 (english/word_audio.py).
+    audio_key = serializers.SerializerMethodField()
+
+    def get_audio_key(self, entry):
+        return word_key(entry.head_word)
 
     def create(self, validated_data):
         part_of_speeches_data = validated_data.pop("part_of_speeches", [])

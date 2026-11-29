@@ -12,7 +12,9 @@ from .audio import (AUDIO_PREFIX, TtsInputError, check_library, create_audio, de
                     delete_stray_file, existing_keys, keywords_from, maybe_delete_unused_audios,
                     read_audio, search_audios)
 from .sentence_audio import SentenceAudioError, build_sentence_mp3, save_sentence_audio
+from .word_audio import WordAudioError, create_word_audio, existing_words
 from .serializers import AudioSerializer
+from .views import _can_add_dictionary_entry
 
 
 def _teachers_only(request):
@@ -188,3 +190,39 @@ def audio_file(request, pk):
         print("audio_file: can't read", audio.s3_key, e)
         return Response({"error": "The audio file couldn't be read from S3."}, status=502)
     return HttpResponse(body, content_type="audio/mpeg")
+
+
+@api_view(["POST"])
+def create_word_audio_view(request):
+    """POST {word, voice? (an ElevenLabs voice name, default Matilda)}: make the word's ElevenLabs
+    audio, normal (1.0) and slow (0.7), in elevenlabs/<voice>/ of Azure's "tts-audio" container, and
+    list the voice on its dictionary entries (english/word_audio.py). A file that already exists is
+    not made again. Returns {voice, normal, slow, normal_url, slow_url, created, audio_voices}:
+    audio_voices is the entries' list now (empty when the word has no entry).
+    Teachers, and the student staff who may add dictionary entries."""
+    if not _can_add_dictionary_entry(request.user):
+        return Response({"error": "You do not have permission to create audio."}, status=403)
+    word = (request.data.get("word") or "").strip()
+    try:
+        result = create_word_audio(word, request.data.get("voice") or None)
+    except WordAudioError as e:
+        return Response({"error": str(e)}, status=400)
+    except Exception as e:
+        print("create_word_audio failed:", e)
+        return Response({"error": f"Making the audio failed: {e}"}, status=502)
+    from api.models import DictEntry
+
+    entry = DictEntry.objects.filter(head_word__iexact=word).first()
+    result["audio_voices"] = entry.audio_voices if entry else []
+    return Response(result)
+
+
+@api_view(["POST"])
+def word_audio_check(request):
+    """POST {words: [...], voice?}: {existing: the words that already have the voice's audio}, so a
+    client only creates the missing ones."""
+    words = [w for w in (request.data.get("words") or []) if isinstance(w, str)][:200]
+    try:
+        return Response({"existing": existing_words(words, request.data.get("voice") or None)})
+    except WordAudioError as e:
+        return Response({"error": str(e)}, status=400)

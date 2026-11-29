@@ -90,6 +90,8 @@ urlpatterns = [
     path("audios/build_sentence/", audio_views.audios_build_sentence, name="audios-build-sentence"),
     path("audios/save_built_sentence/", audio_views.audios_save_built_sentence, name="audios-save-built-sentence"),
     path("audios/stray/", audio_views.audio_stray_file, name="audio-stray-file"),
+    path("word_audio/", audio_views.create_word_audio_view, name="word-audio"),
+    path("word_audio/check/", audio_views.word_audio_check, name="word-audio-check"),
     path("audios/<int:pk>/", audio_views.audio_detail, name="audio-detail"),
     path("audios/<int:pk>/file/", audio_views.audio_file, name="audio-file"),
     # populate-longman-dictionary

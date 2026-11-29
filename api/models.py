@@ -255,6 +255,9 @@ class DictEntry(models.Model):
     head_word = models.CharField(max_length=100)
     hyphenated = models.CharField(max_length=100, blank=True, default="")  # e.g., "dic-tion-ary"
     source = models.CharField(max_length=60, blank=True, null=True)  # e.g., "longman", "ho-ngoc-duc-stardict"
+    # The ElevenLabs voice folders (e.g. ["matilda"]) the head word has audio in, normal and slow:
+    # "elevenlabs/<voice>/<word>.mp3" in Azure's "tts-audio" container. See english/word_audio.py.
+    audio_voices = models.JSONField(default=list, blank=True)
 
     class Meta:
         unique_together = [("head_word", "source")]
