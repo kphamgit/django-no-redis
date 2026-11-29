@@ -1141,6 +1141,21 @@ def shadowing_take_recording(request, take_id):
     return HttpResponse(body, content_type="audio/wav")
 
 
+@api_view(["GET"])
+def shadowing_take_detail(request, pk):
+    """Teacher only: one student take's full evaluation, for the Detail window of Utils → Students
+    Shadowing Audios (the list leaves it out). Returns {id, options (the teacher's scoring
+    options), evaluation (VoiceAnalyzer_Claude's full reply)}."""
+    from .models import StudentShadowing
+
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    take = StudentShadowing.objects.filter(pk=pk).only("id", "options", "evaluation").first()
+    if take is None:
+        return JsonResponse({"error": "No such take."}, status=404)
+    return JsonResponse({"id": take.id, "options": take.options or {}, "evaluation": take.evaluation or {}})
+
+
 @api_view(["POST"])
 def shadowing_delete_takes(request):
     """Teacher only. JSON {ids: [take id, ...]}: deletes those student takes (students_shadowing

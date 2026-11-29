@@ -67,6 +67,7 @@ urlpatterns = [
     path("shadowing/word_stress/", shadowing_views.shadowing_word_stress, name="shadowing-word-stress"),
     path("shadowing/student_recordings/", shadowing_views.shadowing_student_recordings, name="shadowing-student-recordings"),
     path("shadowing/take_recording/<int:take_id>/", shadowing_views.shadowing_take_recording, name="shadowing-take-recording"),
+    path("shadowing/student_recordings/<int:pk>/", shadowing_views.shadowing_take_detail, name="shadowing-take-detail"),
     path("shadowing/delete_takes/", shadowing_views.shadowing_delete_takes, name="shadowing-delete-takes"),
   
     #Microsoft Azure Text-to-Speech
