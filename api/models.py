@@ -336,6 +336,10 @@ class StudentShadowing(models.Model):
     stress_match_pct = models.FloatField(null=True, blank=True)       # sentence stress
     word_stress_score_pct = models.FloatField(null=True, blank=True)  # Word Syllables Stress Check
     melody_score_pct = models.FloatField(null=True, blank=True)       # its melody part
+    # The linking (connected speech) result as text: VoiceAnalyzer's summary, then one line per
+    # targeted pair, e.g. "1 / 2 targeted links linked\nmake_it: linked\nturn_it: not linked
+    # (Pause detected ...)". "" when linking wasn't checked.
+    words_link_assessment = models.TextField(blank=True, default="")
     options = models.JSONField(default=dict, blank=True)     # the teacher's scoring options
     evaluation = models.JSONField(default=dict, blank=True)  # VoiceAnalyzer_Claude's full reply
     created_at = models.DateTimeField(auto_now_add=True)

@@ -1,4 +1,6 @@
 """The audio endpoints (teachers only), under /english/audios/. See english/audio.py."""
+import base64
+
 from django.conf import settings
 from django.db.models import ProtectedError
 from django.http import HttpResponse
@@ -9,6 +11,7 @@ from api.models import Audio
 from .audio import (AUDIO_PREFIX, TtsInputError, check_library, create_audio, delete_audio,
                     delete_stray_file, existing_keys, keywords_from, maybe_delete_unused_audios,
                     read_audio, search_audios)
+from .sentence_audio import SentenceAudioError, build_sentence_mp3, save_sentence_audio
 from .serializers import AudioSerializer
 
 
@@ -59,6 +62,44 @@ def audios(request):
         print("create_audio failed:", e)
         return Response({"error": f"Generating the voice failed: {e}"}, status=502)
     maybe_delete_unused_audios()
+    return Response(AudioSerializer(audio).data, status=201)
+
+
+@api_view(["POST"])
+def audios_build_sentence(request):
+    """POST {sentence, gap_ms?}: builds the sentence's audio from the dictionary's word clips (Azure
+    tts-audio) with gap_ms of silence between words, for the teacher to listen to; nothing is
+    stored (see english/sentence_audio.py). 200 + {mp3_base64, sentence, words: [{word, blob}]}.
+    400 + {error, missing_words} when a word has no clip."""
+    denied = _teachers_only(request)
+    if denied:
+        return denied
+    try:
+        mp3, sentence, words = build_sentence_mp3(request.data.get("sentence") or "", request.data.get("gap_ms", 100))
+    except SentenceAudioError as e:
+        return Response({"error": str(e), "missing_words": e.missing_words}, status=400)
+    except Exception as e:
+        print("build_sentence_mp3 failed:", e)
+        return Response({"error": f"Building the audio failed: {e}"}, status=502)
+    return Response({"mp3_base64": base64.b64encode(mp3).decode("ascii"), "sentence": sentence, "words": words})
+
+
+@api_view(["POST"])
+def audios_save_built_sentence(request):
+    """POST multipart {sentence, audio_file (the MP3 /audios/build_sentence/ returned)}: keeps it in
+    the library, kept and made for Shadowing. 201 + the audio."""
+    denied = _teachers_only(request)
+    if denied:
+        return denied
+    upload = request.FILES.get("audio_file")
+    try:
+        audio = save_sentence_audio(upload.read() if upload else b"", request.data.get("sentence") or "",
+                                    created_by=request.user)
+    except SentenceAudioError as e:
+        return Response({"error": str(e)}, status=400)
+    except Exception as e:
+        print("save_sentence_audio failed:", e)
+        return Response({"error": f"Saving the audio failed: {e}"}, status=502)
     return Response(AudioSerializer(audio).data, status=201)
 
 

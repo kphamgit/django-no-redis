@@ -268,14 +268,6 @@ def _ratio(value, default):
         return default
 
 
-def _tolerance(value, default):
-    """The linking tolerance (a multiplier, 1 = the analyzer's original limits), clamped to 0.5-3."""
-    try:
-        return max(0.5, min(3.0, float(value)))
-    except (TypeError, ValueError):
-        return default
-
-
 def _load_exercise(shadowing_id):
     raw = settings.R_CONN.get(_exercise_key(shadowing_id)) if shadowing_id else None
     return json.loads(raw) if raw else None
@@ -307,7 +299,7 @@ def _options_from(data):
         "strict_connected_speech": str(data.get("strict_connected_speech", "true")).lower() == "true",
         "fall_match_ratio": _ratio(data.get("fall_match_ratio"), 0.75),
         "rise_match_ratio": _ratio(data.get("rise_match_ratio"), 0.5),
-        "link_tolerance": _tolerance(data.get("link_tolerance"), 1.25),
+        # No link_tolerance: VoiceAnalyzer's link checker uses fixed limits (a sent one is ignored).
         # Word Syllables Stress Check: the multi-syllable words to check (optional: blank = no stress
         # check, e.g. a sentence that only tests linking)
         # and how much of the reference's stressed/unstressed contrast the student must reach.
@@ -339,8 +331,6 @@ def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes
                 "strict_connected_speech": "true" if options["strict_connected_speech"] else "false",
                 "fall_match_ratio": str(options["fall_match_ratio"]),
                 "rise_match_ratio": str(options["rise_match_ratio"]),
-                # Exercises sent before this option existed don't have it.
-                "link_tolerance": str(options.get("link_tolerance", 1.25)),
                 "stress_words": options.get("stress_words", ""),
                 "stress_contrast_ratio": str(options.get("stress_contrast_ratio", 0.6)),
                 "melody_min_similarity": str(options.get("melody_min_similarity", 0.35)),
@@ -437,7 +427,7 @@ def shadowing_send(request):
     """Teacher only. Multipart: reference_file (the TTS MP3), sentence, voice (label, for display),
     tts_provider / tts_voice / tts_speed / tts_ssml_rate (kept as "tts"),
     targeted_words, strict_connected_speech ("true"/"false"), fall_match_ratio, rise_match_ratio,
-    link_tolerance, stress_words, stress_contrast_ratio, melody_min_similarity, stress_source.
+    stress_words, stress_contrast_ratio, melody_min_similarity, stress_source.
     Saves the reference to S3 and the exercise to Redis, then announces it to the students.
     reference_file may be left out for a connected-speech-only exercise (targeted words, no
     stress words): the linking check doesn't use the reference voice. The exercise then has
@@ -549,6 +539,28 @@ def shadowing_assess(request):
 STUDENT_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/live_students_shadowing_recordings/"  # dev/... locally
 
 
+def _link_assessment(evaluation):
+    """The linking result of a take as text, for StudentShadowing.words_link_assessment: the
+    summary ("1 / 2 targeted links linked"), then each targeted pair with its verdict and, when
+    missed, the reason. "" when linking wasn't checked."""
+    summary = evaluation.get("summary") or {}
+    if summary.get("strict_connected_speech") is False:
+        return ""
+    pron = evaluation.get("stage4_pronunciation") or {}
+    lines = []
+    head = summary.get("connected_speech_summary") or pron.get("connected_speech_summary")
+    if head and head != "Not checked":
+        lines.append(str(head))
+    for link in pron.get("recorded_links") or []:
+        pair = link.get("pair") or f"{link.get('from_word')}_{link.get('to_word')}"
+        if link.get("is_linked"):
+            lines.append(f"{pair}: linked")
+        else:
+            reason = link.get("feedback")
+            lines.append(f"{pair}: not linked" + (f" ({reason})" if reason else ""))
+    return "\n".join(lines)
+
+
 def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt):
     """Keeps a student's take: the recording in S3 under STUDENT_RECORDINGS_PREFIX and a row in
     students_shadowing (StudentShadowing). attempt = 1, 2, 3... per student and exercise, one more
@@ -586,6 +598,7 @@ def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt):
                     # still in evaluation); filled on takes scored before that.
                     word_stress_score_pct=stress_check.get("score_pct"),
                     melody_score_pct=stress_check.get("pitch_direction_score_pct"),
+                    words_link_assessment=_link_assessment(evaluation),
                     options=exercise.get("options") or {},
                     evaluation=evaluation,
                 )
@@ -1000,7 +1013,8 @@ def shadowing_student_recordings(request):
     sent, only the scores and the transcript.
     Returns {prefix, limit, students: [user names], takes: [{id, user_name, shadowing_id, sentence,
     attempt, created_at, stress_words, stress_source, overall_score_pct, pronunciation_score_pct,
-    stress_match_pct, word_stress_score_pct, melody_score_pct, heard_transcript, s3_key,
+    stress_match_pct, word_stress_score_pct, melody_score_pct, heard_transcript,
+    words_link_assessment (see _link_assessment; "" when linking wasn't checked), s3_key,
     file: {size, last_modified} | null, audio_url | null, reference_s3_key,
     reference_audio_url | null}], orphan_files: [{key, size,
     last_modified, url}]}."""
@@ -1037,7 +1051,10 @@ def shadowing_student_recordings(request):
         "reference_s3_key",
         "overall_score_pct", "pronunciation_score_pct", "stress_match_pct", "word_stress_score_pct",
         "melody_score_pct", "options__stress_words", "options__stress_source",
-        "evaluation__summary__heard_transcript",
+        "evaluation__summary__heard_transcript", "words_link_assessment",
+        # For takes saved before words_link_assessment existed: made from these instead.
+        "evaluation__summary__strict_connected_speech", "evaluation__summary__connected_speech_summary",
+        "evaluation__stage4_pronunciation__recorded_links",
     )[:STUDENT_RECORDINGS_LIST_LIMIT]:
         key = r["recording_s3_key"]
         obj = objects.get(key) if key else None
@@ -1056,6 +1073,13 @@ def shadowing_student_recordings(request):
             "word_stress_score_pct": r["word_stress_score_pct"],
             "melody_score_pct": r["melody_score_pct"],
             "heard_transcript": r["evaluation__summary__heard_transcript"] or "",
+            "words_link_assessment": r["words_link_assessment"] or _link_assessment({
+                "summary": {
+                    "strict_connected_speech": r["evaluation__summary__strict_connected_speech"],
+                    "connected_speech_summary": r["evaluation__summary__connected_speech_summary"],
+                },
+                "stage4_pronunciation": {"recorded_links": r["evaluation__stage4_pronunciation__recorded_links"]},
+            }),
             "s3_key": key,
             "file": {"size": obj["Size"], "last_modified": obj["LastModified"].isoformat()} if obj else None,
             "audio_url": get_s3_audio_url(key) if obj else None,  # valid for an hour
@@ -1108,6 +1132,41 @@ def shadowing_take_recording(request, take_id):
         print("shadowing_take_recording: can't read", row.recording_s3_key, e)
         return JsonResponse({"error": "The recording couldn't be read from S3."}, status=502)
     return HttpResponse(body, content_type="audio/wav")
+
+
+@api_view(["POST"])
+def shadowing_delete_takes(request):
+    """Teacher only. JSON {ids: [take id, ...]}: deletes those student takes (students_shadowing
+    rows) and their recordings in S3. Each take's recording goes first: if S3 refuses it, that row
+    is kept (and listed in failed), so a take never loses its file without being deleted itself.
+    Ids that no longer exist count as deleted. Returns {deleted: [ids], failed: [ids]}."""
+    from .models import StudentShadowing
+
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    ids = request.data.get("ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids):
+        return JsonResponse({"error": "No takes were given."}, status=400)
+    rows = {r.id: r for r in StudentShadowing.objects.filter(id__in=ids)}
+    s3 = _s3()
+    deleted, failed = [], []
+    for take_id in dict.fromkeys(ids):  # unique, in the order given
+        row = rows.get(take_id)
+        if row is None:
+            deleted.append(take_id)
+            continue
+        key = row.recording_s3_key
+        # Only a file in the students' recordings folder (never the shared reference audio).
+        if key and key.startswith(STUDENT_RECORDINGS_PREFIX):
+            try:
+                s3.delete_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=key)
+            except Exception as e:
+                print("shadowing_delete_takes: can't delete", key, e)
+                failed.append(take_id)
+                continue
+        row.delete()
+        deleted.append(take_id)
+    return JsonResponse({"deleted": deleted, "failed": failed})
 
 
 @api_view(["GET"])
