@@ -307,14 +307,24 @@ def _options_from(data):
         "stress_contrast_ratio": _ratio(data.get("stress_contrast_ratio"), 0.6),
         # Melody of each stress word: the shape similarity needed for "Same melody" (0.1-0.9).
         "melody_min_similarity": max(0.1, min(0.9, _ratio(data.get("melody_min_similarity"), 0.35))),
-        # Which syllable should be stressed: "dictionary" (CMU, the reference audio as fallback,
-        # e.g. at the end of a Yes/No question) or "reference" (the reference audio).
+        # Which syllable should be stressed: the dictionary's (CMU, the reference audio as fallback,
+        # e.g. at the end of a Yes/No question), except for reference_stress_words: the stress
+        # words the teacher picked to be checked against the reference voice. stress_source
+        # "reference" (every word from the reference) is only sent by older clients.
         "stress_source": "reference" if data.get("stress_source") == "reference" else "dictionary",
+        "reference_stress_words": _reference_stress_words(data),
         # The stress words' IPA and Vietnamese pronunciation code (optional, display only): see
         # _stress_words_ipa.
         "stress_words_ipa": _stress_words_ipa(data.get("stress_words_ipa")),
         "stress_words_viet": _stress_words_ipa(data.get("stress_words_viet")),
     }
+
+
+def _reference_stress_words(data):
+    """The stress words to check against the reference voice ("record, present"): the
+    reference_stress_words field, keeping only words that are among the stress words."""
+    stress = set(_word_list(data.get("stress_words")))
+    return ", ".join(w for w in _word_list(data.get("reference_stress_words")) if w in stress)
 
 
 def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes):
@@ -335,6 +345,7 @@ def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes
                 "stress_contrast_ratio": str(options.get("stress_contrast_ratio", 0.6)),
                 "melody_min_similarity": str(options.get("melody_min_similarity", 0.35)),
                 "stress_source": options.get("stress_source", "dictionary"),
+                "reference_stress_words": options.get("reference_stress_words", ""),
                 "stress_words_ipa": options.get("stress_words_ipa", ""),
                 "stress_words_viet": options.get("stress_words_viet", ""),
             },
@@ -427,14 +438,17 @@ def shadowing_send(request):
     """Teacher only. Multipart: reference_file (the TTS MP3), sentence, voice (label, for display),
     tts_provider / tts_voice / tts_speed / tts_ssml_rate (kept as "tts"),
     targeted_words, strict_connected_speech ("true"/"false"), fall_match_ratio, rise_match_ratio,
-    stress_words, stress_contrast_ratio, melody_min_similarity, stress_source.
+    stress_words, stress_contrast_ratio, melody_min_similarity, reference_stress_words (the stress
+    words checked against the reference voice; the others use the dictionary), stress_source
+    (older clients).
     Saves the reference to S3 and the exercise to Redis, then announces it to the students.
     reference_file may be left out for a connected-speech-only exercise (targeted words, no
     stress words): the linking check doesn't use the reference voice. The exercise then has
     s3_key "" and the students get audio_url null (nothing to listen to).
     mode: "shadowing" (default: the students hear the reference, then repeat) or "speaking" (Send
     For Speaking: the same exercise, but the students get audio_url null, so no Play button, and
-    say the sentence on their own; the reference is still kept for scoring).
+    no Vietnamese pronunciation code or linking hints, and say the sentence on their own; the
+    reference and targeted words are still kept for scoring).
     Returns {shadowing_id, audio_url}."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
@@ -469,7 +483,11 @@ def shadowing_send(request):
     settings.R_CONN.set(LATEST_KEY, shadowing_id, ex=EXERCISE_TTL_SECONDS)
 
     audio_url = get_s3_audio_url(s3_key) if s3_key else None
-    viet_words = _sentence_viet_words(sentence)
+    # Speaking: the students say the sentence unaided, so no help is sent either: no Vietnamese
+    # pronunciation code and no linking hints (the arches and helper words). The exercise's
+    # options above still hold the targeted words, so the linking is scored as usual.
+    speaking = mode == "speaking"
+    viet_words = [] if speaking else _sentence_viet_words(sentence)
     settings.R_CONN.publish("notifications", json.dumps({
         "message_type": "shadowing_prompt",
         "user_name": request.user.username,
@@ -478,16 +496,16 @@ def shadowing_send(request):
             "sentence": sentence,
             "mode": mode,
             # Speaking: nothing to listen to (the reference only serves the scoring).
-            "audio_url": None if mode == "speaking" else audio_url,
+            "audio_url": None if speaking else audio_url,
             # So the students know before recording which words are checked: the stress words
             # (melody) and the targeted words, each of which should link to the next word.
             "stress_words": _word_list(exercise["options"]["stress_words"]),
-            "connected_words": _word_list(exercise["options"]["targeted_words"]),
-            "helper_words": exercise["options"]["helper_words"],
+            "connected_words": [] if speaking else _word_list(exercise["options"]["targeted_words"]),
+            "helper_words": {} if speaking else exercise["options"]["helper_words"],
             # The Vietnamese pronunciation code of every word of the sentence, one per word
             # position (the part of speech from spaCy), and the older one-per-spelling form.
             "sentence_viet_words": viet_words,
-            "sentence_viet": _sentence_viet(viet_words),
+            "sentence_viet": {} if speaking else _sentence_viet(viet_words),
         },
     }))
     return JsonResponse({"shadowing_id": shadowing_id, "audio_url": audio_url})
@@ -755,8 +773,9 @@ def shadowing_test(request):
 def shadowing_analyze_reference(request):
     """Teacher only: what VoiceAnalyzer_Claude measures in the reference audio alone (no student
     recording) for the given stress word(s): the stressed syllable, the dictionary's, and the
-    melody. Multipart: reference_file, sentence, stress_words, stress_source (default
-    "dictionary"), stress_words_ipa and stress_words_viet (optional, display only). Instead of
+    melody. Multipart: reference_file, sentence, stress_words, reference_stress_words (the stress
+    words checked against the reference voice; the others use the dictionary), stress_source
+    ("reference" for every word: older clients; default "dictionary"), stress_words_ipa and stress_words_viet (optional, display only). Instead of
     reference_file, audio_id names an audio of the library (api.models.Audio, e.g. a Shadowing
     question's audio in the teacher app's question form), read from S3. Nothing is saved; returns VoiceAnalyzer_Claude's
     reply (POST /api/analyze-reference)."""
@@ -791,6 +810,7 @@ def shadowing_analyze_reference(request):
                 "spoken_text": sentence,
                 "stress_words": (request.data.get("stress_words") or "").strip(),
                 "stress_source": "reference" if request.data.get("stress_source") == "reference" else "dictionary",
+                "reference_stress_words": _reference_stress_words(request.data),
                 "stress_words_ipa": _stress_words_ipa(request.data.get("stress_words_ipa")),
                 "stress_words_viet": _stress_words_ipa(request.data.get("stress_words_viet")),
             },
