@@ -313,6 +313,10 @@ def _options_from(data):
         # "reference" (every word from the reference) is only sent by older clients.
         "stress_source": "reference" if data.get("stress_source") == "reference" else "dictionary",
         "reference_stress_words": _reference_stress_words(data),
+        # Display only: the only words whose Vietnamese pronunciation code the students see
+        # ("family, record"), as the teacher ticked them (stress words and linked pairs start
+        # ticked). Missing (older clients): the student view shows linked pairs' and stress words'.
+        "viet_words": ", ".join(_word_list(data.get("viet_words"))) if "viet_words" in data else None,
         # The stress words' IPA and Vietnamese pronunciation code (optional, display only): see
         # _stress_words_ipa.
         "stress_words_ipa": _stress_words_ipa(data.get("stress_words_ipa")),
@@ -506,6 +510,12 @@ def shadowing_send(request):
             # position (the part of speech from spaCy), and the older one-per-spelling form.
             "sentence_viet_words": viet_words,
             "sentence_viet": {} if speaking else _sentence_viet(viet_words),
+            # The only words to show those codes under (lower case); null = linked pairs and stress
+            # words (older teacher panels, which don't send the choice).
+            "viet_words": [] if speaking else (
+                None if exercise["options"].get("viet_words") is None
+                else _word_list(exercise["options"]["viet_words"])
+            ),
         },
     }))
     return JsonResponse({"shadowing_id": shadowing_id, "audio_url": audio_url})
@@ -663,6 +673,22 @@ def _question_points(pct):
 
 def question_take_key(token):
     return f"shadowing_question_take:{token}"
+
+
+@api_view(["GET"])
+def shadowing_question_viet(request, question_id):
+    """The Vietnamese pronunciation codes of a Shadowing question's (format 9) sentence, for the
+    quiz view to show under the words the teacher ticked (scoring_options.viet_words):
+    {sentence_viet_words: [...], sentence_viet: {...}}, as in the live exercise's message. A
+    Speaking question (14) gets none: the student says it unaided, as in the live Speaking."""
+    from .models import Question
+    question = Question.objects.filter(pk=question_id).only("content", "format").first()
+    if question is None:
+        return JsonResponse({"error": "That question doesn't exist."}, status=404)
+    if question.format != 9:
+        return JsonResponse({"sentence_viet_words": [], "sentence_viet": {}})
+    viet_words = _sentence_viet_words(question.content or "")
+    return JsonResponse({"sentence_viet_words": viet_words, "sentence_viet": _sentence_viet(viet_words)})
 
 
 @api_view(["POST"])
