@@ -203,13 +203,15 @@ class CardReview(models.Model):
 
 
 class ReviewLog(models.Model):
-    # One row per multiple-choice answer in the vocabulary review (written by answer_card),
-    # including practice repeats of missed cards. Shown to staff in the admin app.
+    # One row per answer in the vocabulary review: a multiple-choice answer (answer_card,
+    # including practice repeats of missed cards) or a self-rating (review_card, result
+    # "self_rated", latency and time limits 0). Shown to staff in the admin app.
     RESULT_CHOICES = [
         ("correct", "Correct"),
         ("wrong", "Wrong"),
         ("dont_know", "I don't know"),
         ("timeout", "Timed out"),
+        ("self_rated", "Self-rated"),  # review_card: the student rated their own recall (quality)
     ]
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="review_logs")
     card = models.ForeignKey(Card, on_delete=models.CASCADE, related_name="review_logs")

@@ -2340,9 +2340,10 @@ def _build_question(card, user, pool):
 
 
 def _serialize_due_card(card, review, user, pool, include_definition=False):
-    """Build the API payload for one due card. For the student the correct definition is NOT
-    included (answer_card returns it once they've answered); include_definition is for staff
-    viewing another user's due cards (the admin app's DueCardsModal)."""
+    """Build the API payload for one due card. include_definition adds the card's definition:
+    for the student's self-rated review (shown after "Show definition") and for staff viewing
+    another user's due cards (the admin app's DueCardsModal). The multiple-choice question
+    (nonce + options) is still built, for answer_card."""
     extra = {"definition": card.definition} if include_definition else {}
     return {
         "id": card.id,
@@ -2457,8 +2458,10 @@ def get_all_due_cards(request):
             continue
         is_due = review.next_review_at is None or review.next_review_at <= now
         if is_due:
+            # The student rates their own recall after seeing the definition (review_card), so
+            # every due card carries it.
             due_cards.append(_serialize_due_card(review.card, review, target_user, pool,
-                                                 include_definition=target_user != request.user))
+                                                 include_definition=True))
 
     # The time limits come from here so the frontend countdown matches the backend grading.
     return Response({"due_cards": due_cards,
@@ -2580,6 +2583,59 @@ def answer_card(request, card_id):
         "quality": quality,
         "reason": reason,
         "lapsed": quality < 4,
+    })
+
+
+# The self-rating buttons' grades (CardReview and SingleCardReview in the student app): "I know
+# it very well" 5, "Knew it, but with difficulty" 4, "I vaguely remember it" 2, "I don't know it
+# at all" 0.
+SELF_RATING_QUALITIES = {0, 2, 4, 5}
+
+
+@api_view(["POST"])
+def review_card(request, card_id):
+    """The student's own rating of how well they recalled a card, after seeing its definition.
+    Body: {"quality": 5 | 4 | 2 | 0} (see SELF_RATING_QUALITIES). Always graded with SM-2
+    (apply_sm2; below 4 is a lapse: the card comes back tomorrow), as before the multiple-choice
+    review, including from the new-word pop-up, whose card isn't due yet. Logged in the ReviewLog
+    as "self_rated" (no latency or time limits).
+    Returns {quality, lapsed, interval_days, next_review_at}."""
+    try:
+        card = Card.objects.get(id=card_id)
+    except Card.DoesNotExist:
+        return Response({"error": "Card not found."}, status=404)
+    try:
+        quality = int(request.data.get('quality'))
+    except (TypeError, ValueError):
+        return Response({"error": "quality must be 5, 4, 2 or 0."}, status=400)
+    if quality not in SELF_RATING_QUALITIES:
+        return Response({"error": "quality must be 5, 4, 2 or 0."}, status=400)
+
+    review, _ = CardReview.objects.get_or_create(
+        user=request.user,
+        card=card,
+        defaults={'easiness': 2.5, 'interval': 0, 'repetitions': 0}
+    )
+    lapsed = apply_sm2(review, quality)
+    review.save()
+
+    ReviewLog.objects.create(
+        user=request.user,
+        card=card,
+        result="self_rated",
+        latency_ms=0,
+        quality=quality,
+        graded=True,
+        interval_days=review.interval,
+        easiness=review.easiness,
+        time_limit_ms=0,
+        fast_answer_ms=0,
+    )
+    return Response({
+        "quality": quality,
+        "lapsed": lapsed,
+        "interval_days": review.interval,
+        "next_review_at": review.next_review_at,
     })
 
 
