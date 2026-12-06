@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from . import phonics_views
 from . import shadowing_views
 from django.http import JsonResponse
 from english import views as english_views
@@ -70,6 +71,12 @@ urlpatterns = [
     path("shadowing/take_recording/<int:take_id>/", shadowing_views.shadowing_take_recording, name="shadowing-take-recording"),
     path("shadowing/student_recordings/<int:pk>/", shadowing_views.shadowing_take_detail, name="shadowing-take-detail"),
     path("shadowing/delete_takes/", shadowing_views.shadowing_delete_takes, name="shadowing-delete-takes"),
+
+    # PhonicsAnalyser: isolated phonics & voiceless training pipeline via VoiceAnalyzer (/api/v1/phonics/*)
+    path("phonics/attempt/", phonics_views.phonics_attempt, name="phonics-attempt"),
+    path("phonics/pronounce/", phonics_views.phonics_pronounce, name="phonics-pronounce"),
+    path("phonics/phonemes/", phonics_views.phonics_phonemes, name="phonics-phonemes"),
+    path("phonics/health/", phonics_views.phonics_health, name="phonics-health"),
   
     #Microsoft Azure Text-to-Speech
     path("create-azure-audio/", views.create_azure_audio, name="create-azure-audio"),

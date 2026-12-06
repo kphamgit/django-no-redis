@@ -254,6 +254,10 @@ CORS_ALLOW_METHODS = [
     "PUT",
 ]
 
+CORS_EXPOSE_HEADERS = [
+    "X-Audio-Source",
+]
+
 # The same frontends make the POST/PATCH requests that Django's CSRF check verifies.
 CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS
 
