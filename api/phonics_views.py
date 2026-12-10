@@ -351,6 +351,32 @@ _VOICELESS_SOUNDS = {"p", "t", "c", "k", "ck", "ch", "f", "ph", "s", "sh", "th",
 _DIGRAPHS = {"ch", "sh", "th", "ng", "wh", "ph", "ck", "qu"}
 
 
+_YOUTUBE_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+_YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"}
+
+
+def _youtube_video_id(url: str) -> str | None:
+    """The video ID of a YouTube link (youtu.be/ID, youtube.com/watch?v=ID, /embed/ID, /shorts/ID,
+    /live/ID) or of a bare 11-character ID; None if it isn't one."""
+    from urllib.parse import parse_qs, urlparse
+
+    url = url.strip()
+    if _YOUTUBE_ID.fullmatch(url):
+        return url
+    parsed = urlparse(url if "://" in url else f"https://{url}")
+    host = (parsed.hostname or "").lower()
+    parts = [p for p in parsed.path.split("/") if p]
+    candidate = None
+    if host == "youtu.be" and parts:
+        candidate = parts[0]
+    elif host in _YOUTUBE_HOSTS:
+        if parts[:1] == ["watch"]:
+            candidate = (parse_qs(parsed.query).get("v") or [None])[0]
+        elif len(parts) >= 2 and parts[0] in ("embed", "shorts", "live", "v"):
+            candidate = parts[1]
+    return candidate if candidate and _YOUTUBE_ID.fullmatch(candidate) else None
+
+
 def _is_letter_or_digraph(item: str) -> bool:
     return len(item) == 1 or item in _DIGRAPHS
 
@@ -380,10 +406,13 @@ def phonics_send(request):
         "voiced_english" or "voiced_vietnamese"
       - show_letters ("true"/"false", optional): show the letters/words to the students under the
         Play button (default: hidden, a listening exercise)
+      - video_url (str, optional): a YouTube link (e.g. an unlisted coaching video); the students
+        get its video ID and watch it in the app's YouTube player
 
     Publishes a "phonics_prompt" message (the ws-server broadcasts it). Returns
-    {phonics_id, letters, voices, voice, show_letters}: the items without the marker (lower case),
-    each item's voicing, the dropdown's, and whether the students see the items."""
+    {phonics_id, letters, voices, voice, show_letters, video_id}: the items without the marker
+    (lower case), each item's voicing, the dropdown's, whether the students see the items, and the
+    YouTube video ID (None without a video)."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
     voice = str(request.data.get("voice") or "voiceless").strip().lower()
@@ -421,8 +450,18 @@ def phonics_send(request):
 
     phonics_id = uuid.uuid4().hex[:12]
     show_letters = str(request.data.get("show_letters") or "").strip().lower() in ("1", "true", "yes", "on")
+    video_url = str(request.data.get("video_url") or "").strip()
+    video_id = None
+    if video_url:
+        video_id = _youtube_video_id(video_url)
+        if not video_id:
+            return JsonResponse(
+                {"error": "The video link must be a YouTube video, e.g. https://youtu.be/… or https://www.youtube.com/watch?v=…"},
+                status=400,
+            )
     content = {
         "phonics_id": phonics_id, "letters": letters, "voices": voices, "voice": voice, "show_letters": show_letters,
+        "video_id": video_id,
     }
     # Kept so the students can hand in takes and the teacher's panel can show them after a reload.
     exercise = {**content, "sent_at": timezone.now().isoformat()}

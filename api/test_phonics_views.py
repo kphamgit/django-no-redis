@@ -181,6 +181,30 @@ class PhonicsSendTests(SimpleTestCase):
         self.assertEqual(message["user_name"], "teacher")
         self.assertEqual(message["content"], body)
 
+    def test_video_url_sends_the_youtube_id(self):
+        links = [
+            "https://youtu.be/dQw4w9WgXcQ?si=abc",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5s",
+            "youtube.com/shorts/dQw4w9WgXcQ",
+            "https://m.youtube.com/embed/dQw4w9WgXcQ",
+            "dQw4w9WgXcQ",
+        ]
+        for link in links:
+            r_conn = MagicMock()
+            with patch.object(phonics_views.settings, "R_CONN", r_conn, create=True):
+                res = self._post({"letters": "s", "voice": "voiceless", "video_url": link}, self.teacher)
+            self.assertEqual(res.status_code, 200, link)
+            self.assertEqual(json.loads(res.content)["video_id"], "dQw4w9WgXcQ", link)
+            self.assertEqual(json.loads(r_conn.publish.call_args.args[1])["content"]["video_id"], "dQw4w9WgXcQ")
+
+    def test_no_video_and_bad_video_links(self):
+        with patch.object(phonics_views.settings, "R_CONN", MagicMock(), create=True):
+            res = self._post({"letters": "s", "voice": "voiceless"}, self.teacher)
+            self.assertIsNone(json.loads(res.content)["video_id"])
+            for bad in ("https://vimeo.com/123", "https://evil.example/watch?v=dQw4w9WgXcQ", "https://youtu.be/short"):
+                res = self._post({"letters": "s", "voice": "voiceless", "video_url": bad}, self.teacher)
+                self.assertEqual(res.status_code, 400, bad)
+
     def test_custom_sounds_with_inner_hyphen(self):
         # "sờ-v" is one custom sound (PhonicsAnalyser's custom_phonemes.json); a trailing "-" is
         # still the voiceless marker. A decomposed "ờ" is normalised to NFC.
