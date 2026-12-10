@@ -57,6 +57,7 @@ urlpatterns = [
     # Shadowing: teacher sends a reference, students' recordings are scored by VoiceAnalyzer_Claude
     path("shadowing/send/", shadowing_views.shadowing_send, name="shadowing-send"),
     path("shadowing/assess/", shadowing_views.shadowing_assess, name="shadowing-assess"),
+    path("shadowing/submit/", shadowing_views.shadowing_submit, name="shadowing-submit"),
     path("shadowing/assess_question/", shadowing_views.shadowing_assess_question, name="shadowing-assess-question"),
     path("shadowing/question_viet/<int:question_id>/", shadowing_views.shadowing_question_viet, name="shadowing-question-viet"),
     path("shadowing/test/", shadowing_views.shadowing_test, name="shadowing-test"),
@@ -77,6 +78,10 @@ urlpatterns = [
     path("phonics/pronounce/", phonics_views.phonics_pronounce, name="phonics-pronounce"),
     path("phonics/phonemes/", phonics_views.phonics_phonemes, name="phonics-phonemes"),
     path("phonics/health/", phonics_views.phonics_health, name="phonics-health"),
+    path("phonics/send/", phonics_views.phonics_send, name="phonics-send"),
+    path("phonics/submit/", phonics_views.phonics_submit, name="phonics-submit"),
+    path("phonics/results/", phonics_views.phonics_results, name="phonics-results"),
+    path("phonics/recording/", phonics_views.phonics_recording, name="phonics-recording"),
   
     #Microsoft Azure Text-to-Speech
     path("create-azure-audio/", views.create_azure_audio, name="create-azure-audio"),

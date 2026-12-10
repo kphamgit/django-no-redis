@@ -14,15 +14,24 @@ Endpoints:
   GET  /api/phonics/pronounce/  Reference pronunciation audio (cached in memory per target/mode)
   GET  /api/phonics/phonemes/   Target IPA + plain-English hints preview
   GET  /api/phonics/health/     Phonics pipeline health/readiness check
+  POST /api/phonics/send/       Teacher only: send letters/digraphs to the students to listen to
+  POST /api/phonics/submit/     A student hands in their take (recording + score) for the teacher
+  GET  /api/phonics/results/    Teacher only: the latest sent exercise and each student's latest take
+  GET  /api/phonics/recording/  Teacher only: a student's handed-in recording
 """
 
 from collections import OrderedDict
+import json
 import os
 import re
 import threading
+import unicodedata
+import uuid
 
 import requests
+from django.conf import settings
 from django.http import HttpResponse, JsonResponse
+from django.utils import timezone
 from rest_framework.decorators import api_view
 
 _LEGACY_EVALUATE_URL = os.environ.get("VOICE_ANALYZER_EVALUATE_URL", "")
@@ -46,12 +55,13 @@ _DRILL_ENDPOINTS = {
     "voiceless_repeat": "/api/v1/phonics/score-voiceless-repeat",
 }
 _VALID_SINGLE_MODES = {"auto", "letter", "word", "letter_name"}
-_VALID_PRONOUNCE_MODES = _VALID_SINGLE_MODES | {"voiceless"}
+_VALID_PRONOUNCE_MODES = _VALID_SINGLE_MODES | {"voiceless", "viet"}
 
-# Bounded in-memory LRU cache for reference clips (a-z + 9 voiceless sounds + common words)
-# so repeated student playbacks don't keep hitting the Mac over Cloudflare Tunnel.
+# Bounded in-memory LRU cache for reference clips (a-z + 9 voiceless sounds + common words),
+# revalidated against VoiceAnalyzer via HTTP ETag / If-None-Match (304 Not Modified) so
+# replaced .wav files take effect immediately while unchanged clips send zero audio bytes.
 _PRONOUNCE_CACHE_MAX = 128
-_PRONOUNCE_CACHE: OrderedDict[tuple[str, str], tuple[bytes, str, str]] = OrderedDict()
+_PRONOUNCE_CACHE: OrderedDict[tuple[str, str], tuple[bytes, str, str, str]] = OrderedDict()
 _PRONOUNCE_CACHE_LOCK = threading.Lock()
 
 
@@ -94,6 +104,7 @@ def phonics_attempt(request):
       - drill_type (str, optional): "single" (default), "repeat", "voiceless", "voiceless_repeat"
       - mode (str, optional): for drill_type="single": "auto" (default), "letter", "word", "letter_name"
       - expected_count (int, optional): for repeat drills, expected number of attempts
+      - guard_against (str, optional): comma-separated letter(s)/digraph(s) to strictly guard against (e.g. "b" for "p")
     """
     drill_type = (request.data.get("drill_type") or "single").strip().lower()
     endpoint = _DRILL_ENDPOINTS.get(drill_type)
@@ -139,6 +150,10 @@ def phonics_attempt(request):
                 return JsonResponse({"error": "expected_count must be a positive integer."}, status=400)
             form_data["expected_count"] = str(count_int)
 
+    guard_against = (request.data.get("guard_against") or "").strip()
+    if guard_against and drill_type in ("single", "repeat"):
+        form_data["guard_against"] = guard_against
+
     filename = getattr(audio_file, "name", None) or "recording.wav"
     content_type = getattr(audio_file, "content_type", None) or "application/octet-stream"
 
@@ -171,7 +186,7 @@ def phonics_attempt(request):
 
 @api_view(["GET"])
 def phonics_pronounce(request):
-    """Stream reference pronunciation audio from VoiceAnalyzer, with in-memory LRU caching."""
+    """Stream reference pronunciation audio from VoiceAnalyzer with ETag revalidation."""
     target = (request.query_params.get("target") or "").strip()
     if not target:
         return JsonResponse({"error": "target query parameter is required."}, status=400)
@@ -184,46 +199,53 @@ def phonics_pronounce(request):
     refresh = (request.query_params.get("refresh") or "").strip().lower() in ("1", "true", "yes")
     cache_key = (target.lower(), mode)
 
+    cached = None
     if not refresh:
         with _PRONOUNCE_CACHE_LOCK:
             cached = _PRONOUNCE_CACHE.get(cache_key)
-            if cached is not None:
-                _PRONOUNCE_CACHE.move_to_end(cache_key)
-                data, content_type, source = cached
-                resp = HttpResponse(data, content_type=content_type)
-                resp["X-Audio-Source"] = source
-                resp["Cache-Control"] = "private, max-age=3600"
-                return resp
+
+    headers = _auth_headers()
+    if cached is not None and cached[3]:
+        headers["If-None-Match"] = cached[3]
 
     url = f"{VOICE_ANALYZER_URL}/api/v1/phonics/pronounce"
     try:
         res = requests.get(
             url,
             params={"target": target, "mode": mode},
-            headers=_auth_headers(),
+            headers=headers,
             timeout=PHONICS_TIMEOUT,
         )
     except requests.RequestException as exc:
         print(f"phonics: can't reach VoiceAnalyzer at {url}:", exc)
         return JsonResponse({"error": "Can't reach the phonics assessment server."}, status=502)
 
-    if not res.ok:
-        detail = _extract_upstream_error(res, f"Pronunciation audio failed ({res.status_code}).")
-        return JsonResponse({"error": detail}, status=_upstream_error_status(res.status_code))
+    if res.status_code == 304 and cached is not None:
+        data, content_type, source, etag = cached
+        with _PRONOUNCE_CACHE_LOCK:
+            _PRONOUNCE_CACHE.move_to_end(cache_key)
+    else:
+        if not res.ok:
+            detail = _extract_upstream_error(res, f"Pronunciation audio failed ({res.status_code}).")
+            return JsonResponse({"error": detail}, status=_upstream_error_status(res.status_code))
 
-    data = res.content
-    content_type = res.headers.get("Content-Type", "audio/wav")
-    source = res.headers.get("X-Audio-Source", "server")
+        data = res.content
+        content_type = res.headers.get("Content-Type", "audio/wav")
+        source = res.headers.get("X-Audio-Source", "server")
+        etag = res.headers.get("ETag", "")
 
-    with _PRONOUNCE_CACHE_LOCK:
-        _PRONOUNCE_CACHE[cache_key] = (data, content_type, source)
-        _PRONOUNCE_CACHE.move_to_end(cache_key)
-        while len(_PRONOUNCE_CACHE) > _PRONOUNCE_CACHE_MAX:
-            _PRONOUNCE_CACHE.popitem(last=False)
+        if etag:
+            with _PRONOUNCE_CACHE_LOCK:
+                _PRONOUNCE_CACHE[cache_key] = (data, content_type, source, etag)
+                _PRONOUNCE_CACHE.move_to_end(cache_key)
+                while len(_PRONOUNCE_CACHE) > _PRONOUNCE_CACHE_MAX:
+                    _PRONOUNCE_CACHE.popitem(last=False)
 
     resp = HttpResponse(data, content_type=content_type)
     resp["X-Audio-Source"] = source
-    resp["Cache-Control"] = "private, max-age=3600"
+    if etag:
+        resp["ETag"] = etag
+    resp["Cache-Control"] = "no-store"
     return resp
 
 
@@ -280,3 +302,253 @@ def phonics_health(request):
         return JsonResponse(res.json())
     except ValueError:
         return JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
+
+
+# A sent exercise and its handed-in takes are kept in Redis for a day, like the live Shadowing ones.
+EXERCISE_TTL_SECONDS = 24 * 60 * 60
+LATEST_KEY = "phonics:latest"  # id of the most recently sent exercise
+# Students' handed-in recordings, under the same S3 root as Shadowing's (dev/ locally):
+# phuyenenglish/<root>audio/student_phonics_recordings/<phonics_id>/<user>_attempt<n>.wav
+STUDENT_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audio/student_phonics_recordings/"
+_MAX_RECORDING_BYTES = 10 * 1024 * 1024
+
+
+def _exercise_key(phonics_id):
+    return f"phonics:exercise:{phonics_id}"
+
+
+def _results_key(phonics_id):
+    return f"phonics:results:{phonics_id}"  # hash: user name -> their latest take (JSON)
+
+
+def _attempts_key(phonics_id):
+    return f"phonics:attempts:{phonics_id}"  # hash: user name -> takes handed in
+
+
+def _load_exercise(phonics_id):
+    raw = settings.R_CONN.get(_exercise_key(phonics_id)) if phonics_id else None
+    return json.loads(raw) if raw else None
+
+
+def _s3():
+    from .shadowing_views import _s3 as shadowing_s3
+    return shadowing_s3()
+
+
+# How the sent sounds are voiced (the teacher's choice in the Phonics tab).
+_SEND_VOICES = {"voiceless", "voiced_english", "voiced_vietnamese"}
+_SEND_MAX_ITEMS = 12  # PhonicsAnalyser scores at most 12 sounds in one recording
+_SEND_MAX_ITEM_LENGTH = 16
+# A trailing "-" marks one item voiceless whatever the dropdown says: "s-, s-, miss".
+VOICELESS_MARKER = "-"
+# An item: letters (any script, so PhonicsAnalyser's custom sounds like "sờ-v" from
+# assets/phonics/words/custom_phonemes.json work), hyphens only between letters, then the
+# optional voiceless marker. "sờ-v" is one custom sound; "s-" is a voiceless s.
+_SEND_ITEM = re.compile(r"((?:[^\W\d_]+)(?:-[^\W\d_]+)*)(-?)")
+# What PhonicsAnalyser can play/score, by voicing. Keep in step with PhonicsAnalyser's
+# voiceless_metrics.VOICELESS_TARGET_PHONEMES and phonetics.DIGRAPH_PHONEMES.
+_VOICELESS_SOUNDS = {"p", "t", "c", "k", "ck", "ch", "f", "ph", "s", "sh", "th", "h"}
+_DIGRAPHS = {"ch", "sh", "th", "ng", "wh", "ph", "ck", "qu"}
+
+
+def _is_letter_or_digraph(item: str) -> bool:
+    return len(item) == 1 or item in _DIGRAPHS
+
+
+def _send_item_error(item: str, voice: str) -> str | None:
+    """Why `item` can't be sent with `voice` (None if it can)."""
+    if voice == "voiceless" and item not in _VOICELESS_SOUNDS:
+        return (
+            f'"{item}" can\'t be voiceless: only {", ".join(sorted(_VOICELESS_SOUNDS))} are. '
+            f"Words only work with English letters & words."
+        )
+    if voice == "voiced_vietnamese" and not _is_letter_or_digraph(item):
+        return f'"{item}" can\'t be sent as Vietnamese: words only work with English letters & words.'
+    return None
+
+
+@api_view(["POST"])
+def phonics_send(request):
+    """Teacher only. Sends letters, digraphs or words to the students, who get a Play button for
+    them (they fetch the audio themselves from /api/phonics/pronounce/).
+
+    Fields:
+      - letters (str, required): items separated by commas or spaces, e.g. "z, z, is". An item
+        ending in "-" is voiceless whatever `voice` says: "s-, s-, miss". Custom sounds from
+        PhonicsAnalyser's words folder (e.g. "sờ-v") are items too, with English voicing.
+      - voice (str, optional): the voicing of the other items: "voiceless" (default),
+        "voiced_english" or "voiced_vietnamese"
+      - show_letters ("true"/"false", optional): show the letters/words to the students under the
+        Play button (default: hidden, a listening exercise)
+
+    Publishes a "phonics_prompt" message (the ws-server broadcasts it). Returns
+    {phonics_id, letters, voices, voice, show_letters}: the items without the marker (lower case),
+    each item's voicing, the dropdown's, and whether the students see the items."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    voice = str(request.data.get("voice") or "voiceless").strip().lower()
+    if voice not in _SEND_VOICES:
+        return JsonResponse(
+            {"error": f"Invalid voice {voice!r}. Expected one of: {', '.join(sorted(_SEND_VOICES))}."},
+            status=400,
+        )
+    tokens = [x for x in re.split(r"[,\s]+", str(request.data.get("letters") or "").strip()) if x]
+    if not tokens:
+        return JsonResponse({"error": "Enter at least one letter or digraph."}, status=400)
+    if len(tokens) > _SEND_MAX_ITEMS:
+        return JsonResponse({"error": f"At most {_SEND_MAX_ITEMS} letters or words."}, status=400)
+
+    letters: list[str] = []
+    voices: list[str] = []
+    for token in tokens:
+        # NFC: a Vietnamese keyboard may send "ờ" decomposed; PhonicsAnalyser's lexicon keys are NFC.
+        match = _SEND_ITEM.fullmatch(unicodedata.normalize("NFC", token))
+        if not match or len(match.group(1)) > _SEND_MAX_ITEM_LENGTH:
+            return JsonResponse(
+                {
+                    "error": f'"{token}": use letters only (a custom sound may have a "-" inside, e.g. sờ-v), '
+                    'with an optional "-" at the end for voiceless (e.g. s-).'
+                },
+                status=400,
+            )
+        item = match.group(1).lower()
+        item_voice = "voiceless" if match.group(2) else voice
+        error = _send_item_error(item, item_voice)
+        if error:
+            return JsonResponse({"error": error}, status=400)
+        letters.append(item)
+        voices.append(item_voice)
+
+    phonics_id = uuid.uuid4().hex[:12]
+    show_letters = str(request.data.get("show_letters") or "").strip().lower() in ("1", "true", "yes", "on")
+    content = {
+        "phonics_id": phonics_id, "letters": letters, "voices": voices, "voice": voice, "show_letters": show_letters,
+    }
+    # Kept so the students can hand in takes and the teacher's panel can show them after a reload.
+    exercise = {**content, "sent_at": timezone.now().isoformat()}
+    settings.R_CONN.set(_exercise_key(phonics_id), json.dumps(exercise), ex=EXERCISE_TTL_SECONDS)
+    settings.R_CONN.set(LATEST_KEY, phonics_id, ex=EXERCISE_TTL_SECONDS)
+    settings.R_CONN.publish("notifications", json.dumps({
+        "message_type": "phonics_prompt",
+        "user_name": request.user.username,
+        "content": content,
+    }))
+    return JsonResponse(content)
+
+
+def _number(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if 0 <= n <= 100 else None
+
+
+def _score_summary(raw):
+    """What the teacher sees of the student's score (their Get Score reply from /attempt/): the
+    overall score and grade, the feedback, and one score per sound. None when there's no score
+    (a voiceless/voiced mix can't be scored)."""
+    try:
+        result = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or _number(result.get("overall_score")) is None:
+        return None
+    occurrences = result.get("occurrences") if isinstance(result.get("occurrences"), list) else []
+    return {
+        "overall_score": _number(result["overall_score"]),
+        "grade": str(result.get("grade") or "")[:40],
+        "feedback": [str(f)[:300] for f in (result.get("feedback") or [])[:12] if isinstance(f, str)],
+        "sounds": [
+            {
+                "target": str(o.get("target") or "")[:20],
+                "score": _number(o.get("score")),
+                "grade": str(o.get("grade") or "")[:40],
+                "missing": bool(o.get("missing")),
+            }
+            for o in occurrences[:_SEND_MAX_ITEMS]
+            if isinstance(o, dict)
+        ],
+    }
+
+
+@api_view(["POST"])
+def phonics_submit(request):
+    """A student hands in their take of a sent exercise. Multipart: phonics_id, recorded_file (the
+    WAV), result (optional: their Get Score reply from /api/phonics/attempt/, as JSON).
+
+    Saves the recording to S3 (STUDENT_RECORDINGS_PREFIX), keeps it as the student's latest take
+    (Redis, for the teacher's panel after a reload) and sends it to the teacher ("phonics_result":
+    the ws-server sends it to the teacher only). Returns the take."""
+    exercise = _load_exercise(request.data.get("phonics_id"))
+    if exercise is None:
+        return JsonResponse({"error": "That phonics exercise has ended (or was never sent)."}, status=404)
+    recorded = request.FILES.get("recorded_file")
+    if recorded is None or recorded.size == 0:
+        return JsonResponse({"error": "The recording is required."}, status=400)
+    if recorded.size > _MAX_RECORDING_BYTES:
+        return JsonResponse({"error": "The recording is too long."}, status=400)
+
+    user_name = request.user.username
+    phonics_id = exercise["phonics_id"]
+    attempt = settings.R_CONN.hincrby(_attempts_key(phonics_id), user_name, 1)
+    settings.R_CONN.expire(_attempts_key(phonics_id), EXERCISE_TTL_SECONDS)
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", user_name) or "student"
+    s3_key = f"{STUDENT_RECORDINGS_PREFIX}{phonics_id}/{safe_name}_attempt{attempt}.wav"
+    try:
+        _s3().put_object(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key, Body=recorded.read(), ContentType="audio/wav"
+        )
+    except Exception as e:
+        print("phonics: uploading the recording failed for", user_name, e)
+        return JsonResponse({"error": "Saving your recording failed. Please try again."}, status=502)
+
+    take = {
+        "user_name": user_name,
+        "phonics_id": phonics_id,
+        "attempt": attempt,
+        "submitted_at": timezone.now().isoformat(),
+        "recording_s3_key": s3_key,
+        "score": _score_summary(request.data.get("result")),
+    }
+    settings.R_CONN.hset(_results_key(phonics_id), user_name, json.dumps(take))
+    settings.R_CONN.expire(_results_key(phonics_id), EXERCISE_TTL_SECONDS)
+    settings.R_CONN.publish("notifications", json.dumps({
+        "message_type": "phonics_result",  # ws-server sends this to the teacher only
+        "user_name": user_name,
+        "content": take,
+    }))
+    return JsonResponse(take)
+
+
+@api_view(["GET"])
+def phonics_results(request):
+    """Teacher only. The latest sent exercise (or ?phonics_id=...) and each student's latest take:
+    {exercise: {...} | null, results: [...]}. Lets the teacher's panel reload after a refresh."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    exercise = _load_exercise(request.GET.get("phonics_id") or settings.R_CONN.get(LATEST_KEY))
+    if exercise is None:
+        return JsonResponse({"exercise": None, "results": []})
+    raw = settings.R_CONN.hgetall(_results_key(exercise["phonics_id"]))
+    results = sorted((json.loads(v) for v in raw.values()), key=lambda r: r["user_name"])
+    return JsonResponse({"exercise": exercise, "results": results})
+
+
+@api_view(["GET"])
+def phonics_recording(request):
+    """Teacher only: a student's latest handed-in WAV (?phonics_id=...&user_name=...), through
+    Django so the teacher's panel can fetch it with its login and play it."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    phonics_id = request.GET.get("phonics_id") or ""
+    raw = settings.R_CONN.hget(_results_key(phonics_id), request.GET.get("user_name") or "") if phonics_id else None
+    take = json.loads(raw) if raw else None
+    if not take or not take.get("recording_s3_key"):
+        return JsonResponse({"error": "That recording isn't available."}, status=404)
+    try:
+        body = _s3().get_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=take["recording_s3_key"])["Body"].read()
+    except Exception as e:
+        print("phonics_recording: can't read", take["recording_s3_key"], e)
+        return JsonResponse({"error": "The recording couldn't be read from S3."}, status=502)
+    return HttpResponse(body, content_type="audio/wav")

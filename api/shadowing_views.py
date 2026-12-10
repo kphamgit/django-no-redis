@@ -8,6 +8,7 @@ day, so students can't change the options and the teacher can reload the results
 prompt and each student's result go out on the Redis 'notifications' channel, which the
 ws-server relays: the prompt to everyone, a result to the teacher only.
 """
+import hashlib
 import json
 import os
 import re
@@ -521,12 +522,22 @@ def shadowing_send(request):
     return JsonResponse({"shadowing_id": shadowing_id, "audio_url": audio_url})
 
 
+# A take scored by shadowing_assess (Get Score) waits this long for the student to hand it in
+# (shadowing_submit), under a one-time token.
+SCORED_TAKE_TTL_SECONDS = 60 * 60
+
+
+def _scored_take_key(token):
+    return f"shadowing:scored:{token}"
+
+
 @api_view(["POST"])
 def shadowing_assess(request):
-    """A student's attempt. Multipart: shadowing_id, recorded_file (16 kHz mono WAV).
+    """A student's Get Score. Multipart: shadowing_id, recorded_file (16 kHz mono WAV).
     Sends the exercise's reference and this recording to VoiceAnalyzer_Claude with the teacher's
-    options, keeps the result for the teacher and relays it to them, and returns
-    VoiceAnalyzer_Claude's full reply to the student."""
+    options and returns VoiceAnalyzer_Claude's full reply to the student, plus take_token. Nothing
+    is kept for the teacher yet: the student hands the take in with shadowing_submit (the token and
+    the same recording), so the score the teacher sees is the one computed here."""
     exercise = _load_exercise(request.data.get("shadowing_id"))
     if exercise is None:
         return JsonResponse({"error": "This shadowing exercise has expired."}, status=404)
@@ -546,7 +557,40 @@ def shadowing_assess(request):
     if error:
         return error
 
+    token = uuid.uuid4().hex
+    settings.R_CONN.set(_scored_take_key(token), json.dumps({
+        "user_name": request.user.username,
+        "shadowing_id": exercise["shadowing_id"],
+        "recording_sha256": hashlib.sha256(recorded_bytes).hexdigest(),
+        "evaluation": evaluation,
+    }), ex=SCORED_TAKE_TTL_SECONDS)
+    return JsonResponse({**evaluation, "take_token": token})
+
+
+@api_view(["POST"])
+def shadowing_submit(request):
+    """A student hands in a take scored by shadowing_assess. Multipart: shadowing_id, take_token
+    (from shadowing_assess), recorded_file (the same recording). Keeps the take (S3 + the
+    students_shadowing row, see _save_take) and the result for the teacher (Redis), relays it to
+    them ("shadowing_result") and returns {attempt}. Each token hands in once."""
+    exercise = _load_exercise(request.data.get("shadowing_id"))
+    if exercise is None:
+        return JsonResponse({"error": "This shadowing exercise has expired."}, status=404)
+    recorded = request.FILES.get("recorded_file")
+    if not recorded:
+        return JsonResponse({"error": "No recording was sent."}, status=400)
+    token = str(request.data.get("take_token") or "")
+    raw = settings.R_CONN.get(_scored_take_key(token)) if re.fullmatch(r"[0-9a-f]{32}", token) else None
+    scored = json.loads(raw) if raw else None
     user_name = request.user.username
+    if not scored or scored["user_name"] != user_name or scored["shadowing_id"] != exercise["shadowing_id"]:
+        return JsonResponse({"error": "Get your score first (or it was already submitted)."}, status=400)
+    recorded_bytes = recorded.read()
+    if hashlib.sha256(recorded_bytes).hexdigest() != scored["recording_sha256"]:
+        return JsonResponse({"error": "That isn't the recording you got the score for."}, status=400)
+    settings.R_CONN.delete(_scored_take_key(token))
+    evaluation = scored["evaluation"]
+
     results_key = _results_key(exercise["shadowing_id"])
     previous = settings.R_CONN.hget(results_key, user_name)
     redis_attempt = json.loads(previous)["attempt"] if previous else 0
@@ -568,7 +612,7 @@ def shadowing_assess(request):
         "user_name": user_name,
         "content": result,
     }))
-    return JsonResponse(evaluation)
+    return JsonResponse({"attempt": take["attempt"]})
 
 
 STUDENT_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/live_students_shadowing_recordings/"  # dev/... locally
