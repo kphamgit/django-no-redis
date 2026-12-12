@@ -13,6 +13,7 @@ Endpoints:
                                   - "voiceless_repeat" -> /api/v1/phonics/score-voiceless-repeat
   GET  /api/phonics/pronounce/  Reference pronunciation audio (cached in memory per target/mode)
   GET  /api/phonics/phonemes/   Target IPA + plain-English hints preview
+  GET  /api/phonics/videos/     Teacher only: single-letter coaching video URL map (from videos.json)
   GET  /api/phonics/health/     Phonics pipeline health/readiness check
   POST /api/phonics/send/       Teacher only: send letters/digraphs to the students to listen to
   POST /api/phonics/submit/     A student hands in their take (recording + score) for the teacher
@@ -285,6 +286,34 @@ def phonics_phonemes(request):
 
 
 @api_view(["GET"])
+def phonics_videos(request):
+    """Teacher only. Fetch single-letter coaching video URLs from PhonicsAnalyser's videos.json."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    url = f"{VOICE_ANALYZER_URL}/api/v1/phonics/videos"
+    try:
+        res = requests.get(
+            url,
+            headers=_auth_headers(),
+            timeout=(PHONICS_CONNECT_TIMEOUT, 10),
+        )
+    except requests.RequestException as exc:
+        print(f"phonics: can't reach VoiceAnalyzer at {url}:", exc)
+        return JsonResponse({"error": "Can't reach the phonics assessment server."}, status=502)
+
+    if not res.ok:
+        detail = _extract_upstream_error(res, f"Phonics videos lookup failed ({res.status_code}).")
+        return JsonResponse({"error": detail}, status=_upstream_error_status(res.status_code))
+
+    try:
+        resp = JsonResponse(res.json())
+    except ValueError:
+        return JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
+    resp["Cache-Control"] = "no-store"
+    return resp
+
+
+@api_view(["GET"])
 def phonics_health(request):
     """Check VoiceAnalyzer's phonics pipeline readiness."""
     url = f"{VOICE_ANALYZER_URL}/api/v1/phonics/health"
@@ -302,6 +331,34 @@ def phonics_health(request):
         return JsonResponse(res.json())
     except ValueError:
         return JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
+
+
+@api_view(["GET"])
+def phonics_videos(request):
+    """Teacher only. Fetch single-letter coaching video URLs from PhonicsAnalyser's videos.json."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    url = f"{VOICE_ANALYZER_URL}/api/v1/phonics/videos"
+    try:
+        res = requests.get(
+            url,
+            headers=_auth_headers(),
+            timeout=(PHONICS_CONNECT_TIMEOUT, 10),
+        )
+    except requests.RequestException as exc:
+        print(f"phonics: can't reach VoiceAnalyzer at {url}:", exc)
+        return JsonResponse({"error": "Can't reach the phonics assessment server."}, status=502)
+
+    if not res.ok:
+        detail = _extract_upstream_error(res, f"Phonics videos lookup failed ({res.status_code}).")
+        return JsonResponse({"error": detail}, status=_upstream_error_status(res.status_code))
+
+    try:
+        resp = JsonResponse(res.json())
+    except ValueError:
+        return JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
+    resp["Cache-Control"] = "no-store"
+    return resp
 
 
 # A sent exercise and its handed-in takes are kept in Redis for a day, like the live Shadowing ones.

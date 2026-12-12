@@ -151,6 +151,38 @@ class PhonicsViewsTests(SimpleTestCase):
         r_h = self._get(phonics_views.phonics_health, "/api/phonics/health/")
         self.assertEqual(r_h.status_code, 200)
 
+    @patch("api.phonics_views.requests.get")
+    def test_videos_proxy_is_teacher_only_and_forwards_api_key(self, mock_get):
+        User = get_user_model()
+        teacher = User(username="teacher1", is_active=True, is_staff=True)
+
+        # Student is rejected without calling upstream
+        r_student = self._get(phonics_views.phonics_videos, "/api/phonics/videos/")
+        self.assertEqual(r_student.status_code, 403)
+        mock_get.assert_not_called()
+
+        mock_get.return_value = _fake_response(
+            200,
+            json_data={"voiced": {"z": "https://youtu.be/dQw4w9WgXcQ"}, "voiceless": {"s": "https://youtu.be/abcdefghijk"}},
+        )
+        with (
+            patch.object(phonics_views, "VOICE_ANALYZER_URL", "https://voice.example.com"),
+            patch.object(phonics_views, "VOICE_ANALYZER_API_KEY", "secret-key"),
+        ):
+            req = self.factory.get("/api/phonics/videos/")
+            force_authenticate(req, user=teacher)
+            r_teacher = phonics_views.phonics_videos(req)
+
+        self.assertEqual(r_teacher.status_code, 200)
+        self.assertEqual(r_teacher["Cache-Control"], "no-store")
+        self.assertEqual(
+            json.loads(r_teacher.content),
+            {"voiced": {"z": "https://youtu.be/dQw4w9WgXcQ"}, "voiceless": {"s": "https://youtu.be/abcdefghijk"}},
+        )
+        args, kwargs = mock_get.call_args
+        self.assertEqual(args[0], "https://voice.example.com/api/v1/phonics/videos")
+        self.assertEqual(kwargs["headers"], {"X-API-Key": "secret-key"})
+
 
 class PhonicsSendTests(SimpleTestCase):
     def setUp(self):

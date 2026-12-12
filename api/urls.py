@@ -79,6 +79,7 @@ urlpatterns = [
     path("phonics/attempt/", phonics_views.phonics_attempt, name="phonics-attempt"),
     path("phonics/pronounce/", phonics_views.phonics_pronounce, name="phonics-pronounce"),
     path("phonics/phonemes/", phonics_views.phonics_phonemes, name="phonics-phonemes"),
+    path("phonics/videos/", phonics_views.phonics_videos, name="phonics-videos"),
     path("phonics/health/", phonics_views.phonics_health, name="phonics-health"),
     path("phonics/send/", phonics_views.phonics_send, name="phonics-send"),
     path("phonics/submit/", phonics_views.phonics_submit, name="phonics-submit"),
