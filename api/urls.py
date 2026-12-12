@@ -12,7 +12,9 @@ urlpatterns = [
     
     path('send-notification/', views.send_notification, name='send_notification'),
     path("me/", views.current_user, name="current-user"),
+    path("me/group_members/", views.my_group_members, name="my-group-members"),
     path("logout/", views.logout_user, name="logout"),
+    path("force-logout/", views.force_logout_user, name="force-logout"),
 
     # spaCy lemmatization
     path("lemmatize/", views.lemmatize, name="lemmatize"),

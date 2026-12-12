@@ -67,16 +67,58 @@ def logout_user(request):
     return Response({"detail": "logged out"})
 
 
+@api_view(["POST"])
+def force_logout_user(request):
+    """Teacher only: logs a student out (the Logout button in the teacher's control panel).
+
+    Fields: user_name (str, required). Revokes every token the student holds now (their next
+    request or token refresh is refused; see api.authentication) and publishes a "force_logout"
+    message: the ws-server sends it to the student's tabs, which log themselves out, and closes
+    their connections, which takes them off the teacher's list. Staff accounts can't be logged out."""
+    from api.authentication import revoke_user_tokens
+
+    if not request.user.is_staff:
+        return Response({"error": "Teachers only."}, status=403)
+    user_name = str(request.data.get("user_name") or "").strip()
+    if not user_name:
+        return Response({"error": "user_name is required."}, status=400)
+    target = User.objects.filter(username=user_name).first()
+    if target is None:
+        return Response({"error": f"No user {user_name!r}."}, status=404)
+    if target.is_staff:
+        return Response({"error": "Staff accounts can't be logged out from here."}, status=400)
+    revoke_user_tokens(target)
+    settings.R_CONN.publish("notifications", json.dumps({
+        "message_type": "force_logout",
+        "user_name": request.user.username,
+        "target_user_name": target.username,
+    }))
+    return Response({"logged_out": target.username})
+
+
 @api_view(["GET"])
 def current_user(request):
     """The logged-in user's identity + permission flags, so the SPA can gate UI (e.g. show the
     'create dictionary entry' option only to staff or student_staff users)."""
     profile = getattr(request.user, 'profile', None)
+    group = getattr(profile, 'group', None)
     return Response({
         "username": request.user.username,
         "is_staff": request.user.is_staff,
         "student_staff": bool(getattr(profile, 'student_staff', False)),
+        "group": group.name if group else "",  # the user's group (teacher app → Groups), "" = none
+        "group_number": group.group_number if group else None,
     })
+
+
+@api_view(["GET"])
+def my_group_members(request):
+    """The usernames of the users in the logged-in user's group (them included), so the student
+    app shows only those among the online users. A user with no group gets the users with no group."""
+    from .models import Profile
+    group_id = getattr(getattr(request.user, 'profile', None), 'group_id', None)
+    names = Profile.objects.filter(group_id=group_id) if group_id else Profile.objects.filter(group__isnull=True)
+    return Response({"group_id": group_id, "usernames": list(names.values_list("user__username", flat=True))})
 
 from django.http import HttpResponseBadRequest, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -1541,15 +1583,38 @@ def continue_quiz_attempt(request, pk):
         
 @api_view(["GET"])
 def start_live_quiz(request, pk):
+    # ?group=<group key> (see api/live_groups.py): the quiz is for that group only, and each group
+    # can have its own at the same time. Without it, the old way: one quiz for everybody.
+    from .live_groups import group_key, live_question_key, live_quiz_key, sync_user_groups
+    group_param = request.GET.get("group")
+    gk = group_key(group_param) if group_param is not None else None
+    if group_param is not None and gk is None:
+        return Response({"error": f"Unknown group: {group_param}"}, status=400)
     try:
         quiz = Quiz.objects.get(id=pk)
+        if gk is not None:
+            sync_user_groups()  # so ws-server knows who is in the group
+            settings.R_CONN.set(live_quiz_key(gk), pk)
+            # Not the question of the group's last quiz, nor a quiz left over from when there was
+            # one for everybody (the groups without a quiz would still get it).
+            settings.R_CONN.delete(live_question_key(gk), 'live_quiz_id', 'live_question_number')
         # send a notification to Redis channel to notify clients 
-        settings.R_CONN.publish('notifications', json.dumps({
+        notification = {
             "message_type": "live_quiz_id",
             "content": pk,
             "quiz_name": quiz.name,
-        }))
-        
+        }
+        if gk is not None:
+            notification["target_group"] = gk  # ws-server sends it to that group (and the teacher) only
+        settings.R_CONN.publish('notifications', json.dumps(notification))
+        if gk is not None:
+            return Response({
+                "message": "Live quiz started and notification sent.",
+                "quiz": QuizDetailSerializer(quiz).data,
+                "quiz_name": quiz.name,
+                "group": gk,
+            })
+
         # use R_CONN from settings.py to persist live quiz id to Redis store
         # (for recovery purposes in case in case user drops connection and reconnects later
         # or is logged in during a live quiz session)
@@ -1576,6 +1641,12 @@ def send_live_question_number(request, pk):
         # pik is the question_number
         live_quiz_id = request.data.get('live_quiz_id', None)
         target_user_name = request.data.get('target_user_name', 'everybody')
+        # target_group (a group key, see api/live_groups.py): the question is for that group's quiz.
+        from .live_groups import group_key, live_question_key
+        target_group = request.data.get('target_group')
+        gk = group_key(target_group) if target_group is not None else None
+        if target_group is not None and gk is None:
+            return Response({"error": f"Unknown group: {target_group}"}, status=400)
         
         question_number = pk
         question = Question.objects.filter(quiz_id=live_quiz_id, question_number=pk).first()
@@ -1588,14 +1659,17 @@ def send_live_question_number(request, pk):
         # so that the frontend can retrieve the latest live question number and retrieve it
         # when they log in or refresh the page during a live quiz session
         
-        settings.R_CONN.set('live_question_number', question_number)
-        
+        settings.R_CONN.set(live_question_key(gk) if gk is not None else 'live_question_number', question_number)
+
         # send a notification to Redis channel to notify clients
-        settings.R_CONN.publish('notifications', json.dumps({
+        notification = {
             "message_type": "live_question_number",
             "content": question_number,
             "target_user_name": target_user_name,
-        }))
+        }
+        if gk is not None:
+            notification["target_group"] = gk
+        settings.R_CONN.publish('notifications', json.dumps(notification))
         # return a success response
         return Response({
             "status": "Live question number sent to notifications channel",

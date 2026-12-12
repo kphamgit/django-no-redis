@@ -1,5 +1,5 @@
 from django.urls import path
-from . import audio_views, views
+from . import audio_views, group_views, views
 from django.http import JsonResponse
 
 urlpatterns = [
@@ -11,6 +11,8 @@ urlpatterns = [
     path("users/bulk_delete/", views.user_bulk_delete, name="user-bulk-delete"),
     path("users/<int:user_id>/detail/", views.get_user_detail, name="user-detail"),
     path("users/<int:user_id>/update/", views.update_user, name="user-update"),
+    path("groups/", group_views.groups, name="groups"),
+    path("groups/<int:pk>/", group_views.group_detail, name="group-detail"),
     path("levels/list", views.LevelListView.as_view(), name="level-list"),
     path("levels/<int:pk>/categories/", views.CategoryListView.as_view(), name="category-list"),
     path("categories/<int:pk>/units/", views.UnitListView.as_view(), name="unit-list"),

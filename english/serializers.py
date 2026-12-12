@@ -63,12 +63,24 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "username", "is_staff", "is_superuser", "student_staff"]
+        fields = ["id", "username", "is_staff", "is_superuser", "student_staff", "group", "group_name"]
         extra_kwargs = {"is_staff": {"read_only": True}, "is_superuser": {"read_only": True}}
+
+    group = serializers.SerializerMethodField()       # the group's id, or None
+    group_name = serializers.SerializerMethodField()  # the group's name, or ""
 
     def get_student_staff(self, obj):
         profile = getattr(obj, 'profile', None)
         return bool(getattr(profile, 'student_staff', False))
+
+    def get_group(self, obj):
+        profile = getattr(obj, 'profile', None)
+        return getattr(profile, 'group_id', None)
+
+    def get_group_name(self, obj):
+        profile = getattr(obj, 'profile', None)
+        group = getattr(profile, 'group', None)
+        return group.name if group else ""
         
 class VideoSegmentSerializer(serializers.ModelSerializer):
     # define a custom field for question_ids (there's no field with this name in the model)

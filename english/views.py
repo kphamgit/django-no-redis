@@ -77,7 +77,7 @@ class UserListView(generics.ListAPIView):
 
     def get_queryset(self):
         # Fetch all categories, prefetching sub_categories for optimization
-        return User.objects.all().order_by('id')
+        return User.objects.select_related('profile__group').order_by('id')
 
 
 class UserCreateView(generics.CreateAPIView):
@@ -418,6 +418,19 @@ def user_bulk_delete(request):
     return Response({"message": message, "deleted_ids": deleted_ids, "skipped_ids": skipped_ids})
 
 
+def _profile_of(user):
+    """The user's Profile, made if missing. user.profile itself (not a second copy), as the User
+    post_save signal has already loaded and cached it: changes to a copy wouldn't show in
+    _user_detail_payload."""
+    from api.models import Profile
+    try:
+        return user.profile
+    except Profile.DoesNotExist:
+        profile = Profile.objects.create(user=user)
+        user.profile = profile
+        return profile
+
+
 def _user_detail_payload(user):
     profile = getattr(user, 'profile', None)
     return {
@@ -428,6 +441,7 @@ def _user_detail_payload(user):
         "email": user.email,
         "is_staff": user.is_staff,
         "student_staff": bool(getattr(profile, 'student_staff', False)),
+        "group": getattr(profile, 'group_id', None),  # the user's Group id, or None
     }
 
 
@@ -445,13 +459,23 @@ def get_user_detail(request, user_id):
 @api_view(["PATCH", "POST"])
 @permission_classes([IsAdminUser])
 def update_user(request, user_id):
-    """Update a user's username, first_name, last_name, email, is_staff (admin only)."""
+    """Update a user's username, first_name, last_name, email, is_staff, student_staff and group
+    (a Group id, or null for none) (admin only)."""
     try:
         user = User.objects.get(id=user_id)
     except User.DoesNotExist:
         return Response({"error": "User not found."}, status=404)
 
     data = request.data
+    # Checked first, so a bad group saves nothing.
+    group_given = "group" in data
+    new_group = None
+    if group_given and data.get("group") not in (None, ""):
+        from api.models import Group
+        try:
+            new_group = Group.objects.get(pk=int(data.get("group")))
+        except (TypeError, ValueError, Group.DoesNotExist):
+            return Response({"error": "That group doesn't exist (it may have been deleted)."}, status=400)
     if "username" in data:
         new_username = (data.get("username") or "").strip()
         if not new_username:
@@ -480,10 +504,16 @@ def update_user(request, user_id):
         new_student_staff = data.get("student_staff")
         if isinstance(new_student_staff, str):
             new_student_staff = new_student_staff.lower() == "true"
-        from api.models import Profile
-        profile, _ = Profile.objects.get_or_create(user=user)
+        profile = _profile_of(user)
         profile.student_staff = bool(new_student_staff)
         profile.save()
+
+    if group_given:
+        profile = _profile_of(user)
+        profile.group = new_group
+        profile.save(update_fields=["group"])
+        from api.live_groups import sync_user_groups
+        sync_user_groups()  # the live-quiz server delivers by group
 
     return Response(_user_detail_payload(user))
 

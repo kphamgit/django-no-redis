@@ -18,6 +18,7 @@ from django.contrib import admin
 from django.urls import path, include
 from api.views import CreateUserView, StaffTokenObtainPairView, LoggingTokenObtainPairView
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from api.token_views import RevocableTokenRefreshView
 
 
 
@@ -27,7 +28,8 @@ urlpatterns = [
     path("api/user/register/", CreateUserView.as_view(), name="register"),
     path("api/token/", LoggingTokenObtainPairView.as_view(), name="get_token"),
     path("api/token/staff/", StaffTokenObtainPairView.as_view(), name="get_token_staff"),
-    path("api/token/refresh/", TokenRefreshView.as_view(), name="refresh"),
+    # Refuses refresh tokens of a student the teacher logged out (api.token_views).
+    path("api/token/refresh/", RevocableTokenRefreshView.as_view(), name="refresh"),
     path("api-auth/", include("rest_framework.urls")),
     path("api/", include("api.urls")),
     path("english/", include("english.urls")),

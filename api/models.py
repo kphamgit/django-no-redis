@@ -6,9 +6,23 @@ from django.core.validators import MaxValueValidator
 from django.contrib.postgres.fields import ArrayField
 
 
+class Group(models.Model):
+    """A group of students (a class), managed in the teacher app's Groups tab. Each user's
+    profile points to at most one group. Not Django's auth Group (permissions)."""
+    name = models.CharField(max_length=100)
+    group_number = models.IntegerField()
+
+    class Meta:
+        ordering = ["group_number", "id"]
+
+    def __str__(self):
+        return self.name
+
+
 class Profile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE)
-    group = models.CharField(max_length=100, blank=True)
+    # The user's group; none until a teacher puts them in one. Deleting a group leaves its users without one.
+    group = models.ForeignKey(Group, on_delete=models.SET_NULL, null=True, blank=True, related_name="profiles")
     # A student who also has some staff/helper privileges (distinct from Django's is_staff).
     student_staff = models.BooleanField(default=False)
 
