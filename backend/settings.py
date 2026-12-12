@@ -192,6 +192,10 @@ else:
     R_CONN = redis.Redis(host='localhost', port=6379, db=0)
 """
 
+# Whether people can create their own account (POST /api/user/register/). Closed unless the env var
+# REGISTRATION_OPEN is "true". The student app has its own switch: REGISTRATION_OPEN in Form.tsx.
+REGISTRATION_OPEN = os.getenv("REGISTRATION_OPEN", "").strip().lower() == "true"
+
 # Local: DATABASE_URL comes from .env. Heroku: set automatically by Heroku Postgres.
 if not os.getenv("DATABASE_URL"):
     raise ImproperlyConfigured("DATABASE_URL is not set (add it to .env for local development).")

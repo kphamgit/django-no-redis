@@ -19,10 +19,17 @@ class Group(models.Model):
     def __str__(self):
         return self.name
 
+    @classmethod
+    def default(cls):
+        """The group a new student goes into when nobody chose one (they registered themselves):
+        the one with the lowest number. Made if there are no groups at all."""
+        return cls.objects.first() or cls.objects.create(name="Group 1", group_number=1)
+
 
 class Profile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE)
-    # The user's group; none until a teacher puts them in one. Deleting a group leaves its users without one.
+    # The user's group. Every student is in one (STUDENT_NEEDS_GROUP is the error when not); only
+    # staff can have none, so null stays allowed here.
     group = models.ForeignKey(Group, on_delete=models.SET_NULL, null=True, blank=True, related_name="profiles")
     # A student who also has some staff/helper privileges (distinct from Django's is_staff).
     student_staff = models.BooleanField(default=False)
@@ -30,9 +37,14 @@ class Profile(models.Model):
     def __str__(self):
         return f'{self.user.username} Profile'
 
+    STUDENT_NEEDS_GROUP = "A student must be in a group. Choose one."
+
     def clean(self):
-        # Django admin's check (the teacher app's is in update_user): no moves during a live quiz.
+        # Django admin's checks (the teacher app's are in update_user): a student is always in a
+        # group, and no moves during a live quiz.
         from .live_groups import move_refused
+        if self.group is None and not self.user.is_staff:
+            raise ValidationError({"group": self.STUDENT_NEEDS_GROUP})
         old = Profile.objects.select_related("group").filter(pk=self.pk).first() if self.pk else None
         refused = move_refused(self.user.username, old.group, self.group) if old else None
         if refused:

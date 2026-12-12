@@ -80,6 +80,17 @@ class UserListView(generics.ListAPIView):
         return User.objects.select_related('profile__group').order_by('id')
 
 
+def _group_from(value):
+    """(the Group with this id, or None for null/"", and an error message or None)."""
+    from api.models import Group
+    if value in (None, ""):
+        return None, None
+    try:
+        return Group.objects.get(pk=int(value)), None
+    except (TypeError, ValueError, Group.DoesNotExist):
+        return None, "That group doesn't exist (it may have been deleted)."
+
+
 class UserCreateView(generics.CreateAPIView):
     serializer_class = UserSerializer
     permission_classes = [IsAdminUser]
@@ -92,8 +103,15 @@ class UserCreateView(generics.CreateAPIView):
             return Response({"error": "name and password are required."}, status=400)
         if User.objects.filter(username=username).exists():
             return Response({"error": f"User '{username}' already exists."}, status=400)
-        # create_user hashes the password (never store it in plain text).
-        user = User.objects.create_user(username=username, password=password)
+        group, error = _group_from(request.data.get('group'))
+        if error:
+            return Response({"error": error}, status=400)
+        if group is None:
+            return Response({"error": "Choose a group for the new user."}, status=400)
+        user = User(username=User.normalize_username(username))
+        user.set_password(password)  # hashes it (never store it in plain text)
+        user.initial_group = group   # for the profile that api/signals.py makes
+        user.save()
         return Response(UserSerializer(user).data, status=201)
 
 
@@ -460,7 +478,7 @@ def get_user_detail(request, user_id):
 @permission_classes([IsAdminUser])
 def update_user(request, user_id):
     """Update a user's username, first_name, last_name, email, is_staff, student_staff and group
-    (a Group id, or null for none) (admin only)."""
+    (a Group id, or null for none: staff only, as every student is in a group) (admin only)."""
     try:
         user = User.objects.get(id=user_id)
     except User.DoesNotExist:
@@ -469,16 +487,21 @@ def update_user(request, user_id):
     data = request.data
     # Checked first, so a bad group saves nothing.
     group_given = "group" in data
-    new_group = None
-    if group_given and data.get("group") not in (None, ""):
-        from api.models import Group
-        try:
-            new_group = Group.objects.get(pk=int(data.get("group")))
-        except (TypeError, ValueError, Group.DoesNotExist):
-            return Response({"error": "That group doesn't exist (it may have been deleted)."}, status=400)
+    old_group = getattr(getattr(user, 'profile', None), 'group', None)
+    new_group = old_group
+    if group_given:
+        new_group, error = _group_from(data.get("group"))
+        if error:
+            return Response({"error": error}, status=400)
+    new_is_staff = data.get("is_staff", user.is_staff)
+    if isinstance(new_is_staff, str):
+        new_is_staff = new_is_staff.lower() == "true"
+    if (group_given or "is_staff" in data) and new_group is None and not new_is_staff:
+        from api.models import Profile
+        return Response({"error": Profile.STUDENT_NEEDS_GROUP}, status=400)
     if group_given:
         from api.live_groups import move_refused
-        refused = move_refused(user.username, getattr(getattr(user, 'profile', None), 'group', None), new_group)
+        refused = move_refused(user.username, old_group, new_group)
         if refused:
             return Response({"error": refused}, status=409)
     if "username" in data:
@@ -495,9 +518,6 @@ def update_user(request, user_id):
     if "email" in data:
         user.email = (data.get("email") or "").strip()
     if "is_staff" in data:
-        new_is_staff = data.get("is_staff")
-        if isinstance(new_is_staff, str):
-            new_is_staff = new_is_staff.lower() == "true"
         # Prevent self-lockout: an admin cannot strip their own staff access.
         if user.pk == request.user.pk and not new_is_staff:
             return Response({"error": "You cannot remove your own staff access."}, status=400)

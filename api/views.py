@@ -534,7 +534,12 @@ class CreateUserView(generics.CreateAPIView):
     queryset = User.objects.all()
     serializer_class = UserSerializer
     permission_classes = [AllowAny]
-    
+
+    def create(self, request, *args, **kwargs):
+        if not settings.REGISTRATION_OPEN:
+            return Response({"error": "Registration is not available at the moment."}, status=403)
+        return super().create(request, *args, **kwargs)
+
     """
 class CategoryCreate(generics.CreateAPIView):
     serializer_class = CategorySerializer

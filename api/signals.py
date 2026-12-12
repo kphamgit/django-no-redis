@@ -2,14 +2,18 @@ from django.db import transaction
 from django.db.models.signals import post_save, pre_save
 from django.contrib.auth.models import User
 from django.dispatch import receiver
-from .models import Profile
+from .models import Group, Profile
 
 @receiver(post_save, sender=User)
-def create_or_update_user_profile(sender, instance, created, **kwargs):
+def create_or_update_user_profile(sender, instance, created, raw=False, **kwargs):
     print("Signal triggered for User:", instance.username)
     if created:
-        # Create a profile only if it doesn't already exist
-        Profile.objects.get_or_create(user=instance)
+        # Create a profile only if it doesn't already exist. Every student is in a group: the one
+        # the creator chose (initial_group, set on the user before saving), or the default one.
+        group = getattr(instance, "initial_group", None)
+        if group is None and not instance.is_staff and not raw:
+            group = Group.default()
+        Profile.objects.get_or_create(user=instance, defaults={"group": group})
     else:
         # Save the profile only if it exists
         if hasattr(instance, 'profile'):

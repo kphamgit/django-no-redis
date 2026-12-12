@@ -63,7 +63,7 @@ class GroupMoveTests(TestCase):
         self.assertEqual(message["hash"], {"stu": str(self.g2.id)})
 
     def test_removed_and_first_group(self):
-        self.update(group=None)
+        self.update(group=None, is_staff=True)  # only staff can be without a group
         self.update(group=self.g1.id)
         contents = [m["content"] for m in self.redis.published]
         self.assertEqual([(c["group_number"], c["had_group"]) for c in contents], [(None, True), (1, False)])
@@ -87,7 +87,61 @@ class GroupMoveTests(TestCase):
 
     def test_refused_into_no_group_with_a_quiz(self):
         self.redis.keys = {"live_quiz_id:none"}
-        self.assertEqual(self.update(group=None).status_code, 409)
+        self.assertEqual(self.update(group=None, is_staff=True).status_code, 409)
+
+    def test_student_needs_a_group(self):
+        response = self.update(group=None, email="new@b.com")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("must be in a group", response.json()["error"])
+        self.student.refresh_from_db()
+        self.assertEqual((self.group_id(), self.student.email), (self.g1.id, ""))
+        # a teacher without a group can't become a student without one
+        self.update(group=None, is_staff=True)
+        self.assertEqual(self.update(is_staff=False).status_code, 400)
+        self.assertEqual(self.update(is_staff=False, group=self.g2.id).status_code, 200)
+        self.assertEqual(self.group_id(), self.g2.id)
+
+    def test_new_user(self):
+        def create(**data):
+            with self.captureOnCommitCallbacks(execute=True):
+                return self.client.post("/english/users/create/", {"name": "new", "password": "secret", **data}, format="json")
+        for group in ({}, {"group": None}, {"group": ""}, {"group": 99999}, {"group": "x"}):
+            self.assertEqual(create(**group).status_code, 400)
+        self.assertFalse(User.objects.filter(username="new").exists())
+        response = create(group=self.g2.id)
+        self.assertEqual((response.status_code, response.json()["group"]), (201, self.g2.id))
+        user = User.objects.get(username="new")
+        self.assertTrue(user.check_password("secret"))
+        self.assertEqual(user.profile.group, self.g2)
+        self.assertEqual([m["content"]["users"] for m in self.redis.published], [["new"]])
+        self.assertEqual(self.redis.published[0]["hash"]["new"], str(self.g2.id))
+
+    def register(self, name):
+        with self.captureOnCommitCallbacks(execute=True):
+            return APIClient().post("/api/user/register/", {"username": name, "password": "x", "email": f"{name}@b.com"}, format="json")
+
+    def test_registration_closed(self):
+        with override_settings(REGISTRATION_OPEN=False):
+            self.assertEqual(self.register("kid").status_code, 403)
+        self.assertFalse(User.objects.filter(username="kid").exists())
+
+    @override_settings(REGISTRATION_OPEN=True)
+    def test_self_registered_goes_to_the_lowest_group(self):
+        g0 = Group.objects.create(name="Newcomers", group_number=0)
+        self.assertEqual(self.register("kid").status_code, 201)
+        self.assertEqual(User.objects.get(username="kid").profile.group, g0)
+        self.assertEqual(self.redis.published[-1]["hash"]["kid"], str(g0.id))
+
+    @override_settings(REGISTRATION_OPEN=True)
+    def test_self_registered_when_there_are_no_groups(self):
+        Group.objects.all().delete()
+        self.register("kid")
+        self.register("kid2")
+        self.assertEqual(Group.objects.get().name, "Group 1")
+        self.assertEqual(Group.objects.get().profiles.count(), 2)
+
+    def test_staff_get_no_group(self):
+        self.assertIsNone(self.teacher.profile.group)
 
     def test_another_groups_quiz_doesnt_matter(self):
         other = Group.objects.create(name="Group 3", group_number=3)
@@ -117,8 +171,20 @@ class GroupMoveTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.group_id(), self.g2.id)
         self.assertEqual(len(self.redis.published), 1)
+        response = self.client.post(url, {**data, "profile-0-group": ""})
+        self.assertContains(response, "must be in a group")
+        self.assertEqual(self.group_id(), self.g2.id)
+        self.assertEqual(self.client.post(url, {**data, "profile-0-group": "", "is_staff": "on"}).status_code, 302)
+        self.assertIsNone(self.group_id())
+
+    def test_delete_group_with_students(self):
+        response = self.client.delete(f"/english/groups/{self.g1.id}/")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("still has 1 student.", response.json()["error"])
+        self.assertEqual(self.group_id(), self.g1.id)
 
     def test_delete_group(self):
+        User.objects.filter(pk=self.student.pk).update(is_staff=True)  # staff don't hold a group back
         self.redis.keys = {f"live_quiz_id:{self.g1.id}"}
         self.assertEqual(self.client.delete(f"/english/groups/{self.g1.id}/").status_code, 409)
         self.redis.keys = {"live_quiz_id:none"}  # its users would join the ones without a group
