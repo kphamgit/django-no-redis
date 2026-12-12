@@ -9,6 +9,7 @@ Endpoints:
   POST /api/phonics/attempt/    Unified scoring endpoint dispatching by `drill_type`:
                                   - "single"           -> /api/v1/phonics/score
                                   - "repeat"           -> /api/v1/phonics/score-repeat
+                                  - "word_drill"       -> /api/v1/phonics/score-word-drill
                                   - "voiceless"        -> /api/v1/phonics/score-voiceless
                                   - "voiceless_repeat" -> /api/v1/phonics/score-voiceless-repeat
   GET  /api/phonics/pronounce/  Reference pronunciation audio (cached in memory per target/mode)
@@ -52,6 +53,7 @@ PHONICS_TIMEOUT = (PHONICS_CONNECT_TIMEOUT, PHONICS_READ_TIMEOUT)
 _DRILL_ENDPOINTS = {
     "single": "/api/v1/phonics/score",
     "repeat": "/api/v1/phonics/score-repeat",
+    "word_drill": "/api/v1/phonics/score-word-drill",
     "voiceless": "/api/v1/phonics/score-voiceless",
     "voiceless_repeat": "/api/v1/phonics/score-voiceless-repeat",
 }
@@ -140,7 +142,7 @@ def phonics_attempt(request):
                 status=400,
             )
         form_data["mode"] = mode
-    elif drill_type in ("repeat", "voiceless_repeat"):
+    elif drill_type in ("repeat", "word_drill", "voiceless_repeat"):
         raw_count = request.data.get("expected_count")
         if raw_count is not None and str(raw_count).strip() != "":
             try:
@@ -152,7 +154,7 @@ def phonics_attempt(request):
             form_data["expected_count"] = str(count_int)
 
     guard_against = (request.data.get("guard_against") or "").strip()
-    if guard_against and drill_type in ("single", "repeat"):
+    if guard_against and drill_type in ("single", "repeat", "word_drill"):
         form_data["guard_against"] = guard_against
 
     filename = getattr(audio_file, "name", None) or "recording.wav"

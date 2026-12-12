@@ -1,6 +1,7 @@
 from django.urls import path
 from . import views
 from . import phonics_views
+from . import ipa_views
 from . import shadowing_views
 from django.http import JsonResponse
 from english import views as english_views
@@ -85,6 +86,16 @@ urlpatterns = [
     path("phonics/submit/", phonics_views.phonics_submit, name="phonics-submit"),
     path("phonics/results/", phonics_views.phonics_results, name="phonics-results"),
     path("phonics/recording/", phonics_views.phonics_recording, name="phonics-recording"),
+
+    # Isolated IPA Training pipeline (/api/v1/phonics/ipa/*)
+    path("ipa/config/", ipa_views.ipa_config, name="ipa-config"),
+    path("ipa/preview/", ipa_views.ipa_preview, name="ipa-preview"),
+    path("ipa/pronounce/", ipa_views.ipa_pronounce, name="ipa-pronounce"),
+    path("ipa/attempt/", ipa_views.ipa_attempt, name="ipa-attempt"),
+    path("ipa/send/", ipa_views.ipa_send, name="ipa-send"),
+    path("ipa/submit/", ipa_views.ipa_submit, name="ipa-submit"),
+    path("ipa/results/", ipa_views.ipa_results, name="ipa-results"),
+    path("ipa/recording/", ipa_views.ipa_recording, name="ipa-recording"),
   
     #Microsoft Azure Text-to-Speech
     path("create-azure-audio/", views.create_azure_audio, name="create-azure-audio"),

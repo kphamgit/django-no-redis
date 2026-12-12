@@ -48,6 +48,7 @@ class PhonicsViewsTests(SimpleTestCase):
         cases = [
             ("single", {"target": "p", "mode": "letter", "guard_against": "b"}, "/api/v1/phonics/score", {"target": "p", "mode": "letter", "guard_against": "b"}),
             ("repeat", {"target": "p, p, p", "expected_count": "3", "guard_against": "b"}, "/api/v1/phonics/score-repeat", {"target": "p, p, p", "expected_count": "3", "guard_against": "b"}),
+            ("word_drill", {"target": "ease, ease, easy", "expected_count": "3"}, "/api/v1/phonics/score-word-drill", {"target": "ease, ease, easy", "expected_count": "3"}),
             ("voiceless", {"target": "c"}, "/api/v1/phonics/score-voiceless", {"target": "c"}),
             ("voiceless_repeat", {"target": "c, c, c", "expected_count": "3"}, "/api/v1/phonics/score-voiceless-repeat", {"target": "c, c, c", "expected_count": "3"}),
         ]
