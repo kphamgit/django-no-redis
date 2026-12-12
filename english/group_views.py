@@ -42,12 +42,19 @@ def groups(request):
 
 @api_view(["DELETE"])
 def group_detail(request, pk):
-    """DELETE (teachers only): delete the group. Its users stay, without a group. 204."""
+    """DELETE (teachers only): delete the group. Its users stay, without a group. 204. 409 while the
+    group has a live quiz running (or, if it has users, the users without a group do)."""
     if not request.user.is_staff:
         return Response({"error": "Teachers only."}, status=403)
-    deleted, _ = Group.objects.filter(pk=pk).delete()
-    if not deleted:
+    group = Group.objects.filter(pk=pk).first()
+    if group is None:
         return Response({"error": "No such group."}, status=404)
-    from api.live_groups import sync_user_groups
-    sync_user_groups()  # its users have no group now
+    from api.live_groups import group_with_live_quiz, notify_group_changed
+    usernames = list(group.profiles.values_list("user__username", flat=True))
+    label = group_with_live_quiz(group, None) if usernames else group_with_live_quiz(group)
+    if label:
+        return Response({"error": f"{label} has a live quiz running. Terminate it first."}, status=409)
+    group.delete()
+    if usernames:
+        notify_group_changed(usernames, None, had_group=True)
     return Response(status=204)

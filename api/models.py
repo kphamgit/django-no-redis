@@ -2,6 +2,7 @@
 from django.conf import settings
 from django.db import models
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator
 from django.contrib.postgres.fields import ArrayField
 
@@ -28,6 +29,14 @@ class Profile(models.Model):
 
     def __str__(self):
         return f'{self.user.username} Profile'
+
+    def clean(self):
+        # Django admin's check (the teacher app's is in update_user): no moves during a live quiz.
+        from .live_groups import move_refused
+        old = Profile.objects.select_related("group").filter(pk=self.pk).first() if self.pk else None
+        refused = move_refused(self.user.username, old.group, self.group) if old else None
+        if refused:
+            raise ValidationError({"group": refused})
 
 class Level(models.Model):
     name = models.CharField(max_length=100)

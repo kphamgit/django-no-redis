@@ -476,6 +476,11 @@ def update_user(request, user_id):
             new_group = Group.objects.get(pk=int(data.get("group")))
         except (TypeError, ValueError, Group.DoesNotExist):
             return Response({"error": "That group doesn't exist (it may have been deleted)."}, status=400)
+    if group_given:
+        from api.live_groups import move_refused
+        refused = move_refused(user.username, getattr(getattr(user, 'profile', None), 'group', None), new_group)
+        if refused:
+            return Response({"error": refused}, status=409)
     if "username" in data:
         new_username = (data.get("username") or "").strip()
         if not new_username:
@@ -511,9 +516,9 @@ def update_user(request, user_id):
     if group_given:
         profile = _profile_of(user)
         profile.group = new_group
-        profile.save(update_fields=["group"])
+        profile.save(update_fields=["group"])  # if it changed, api/signals.py tells whoever is online
         from api.live_groups import sync_user_groups
-        sync_user_groups()  # the live-quiz server delivers by group
+        sync_user_groups()  # also when only the username changed: the live-quiz server goes by it
 
     return Response(_user_detail_payload(user))
 
