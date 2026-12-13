@@ -71,6 +71,11 @@ class IpaViewsTests(SimpleTestCase):
         force_authenticate(req_sub, user=self.student)
         sub_resp = ipa_views.ipa_submit(req_sub)
         self.assertEqual(sub_resp.status_code, 200)
+        self.assertTrue(
+            json.loads(sub_resp.content)["recording_s3_key"].endswith(
+                f"audios/student_ipa_recordings/{body['ipa_id']}/student1_attempt1.wav"
+            )
+        )
         self.assertEqual(self.redis.published[-1][1]["message_type"], "ipa_result")
 
         req_res = self.factory.get("/api/ipa/results/")

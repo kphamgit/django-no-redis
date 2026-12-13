@@ -37,7 +37,7 @@ from .phonics_views import (
 )
 
 IPA_LATEST_KEY = "ipa:latest"
-STUDENT_IPA_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audio/student_ipa_recordings/"
+STUDENT_IPA_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/student_ipa_recordings/"
 
 _IPA_PRONOUNCE_CACHE_MAX = 128
 _IPA_PRONOUNCE_CACHE: OrderedDict[str, tuple[bytes, str, str, str]] = OrderedDict()

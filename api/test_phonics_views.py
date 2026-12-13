@@ -373,7 +373,7 @@ class PhonicsSubmitTests(SimpleTestCase):
         self.assertEqual(res.status_code, 200)
         take = json.loads(res.content)
         self.assertEqual(take["attempt"], 1)
-        self.assertTrue(take["recording_s3_key"].endswith(f"audio/student_phonics_recordings/{phonics_id}/student1_attempt1.wav"))
+        self.assertTrue(take["recording_s3_key"].endswith(f"audios/student_phonics_recordings/{phonics_id}/student1_attempt1.wav"))
         self.assertEqual(take["score"]["overall_score"], 72.4)
         self.assertEqual([s["score"] for s in take["score"]["sounds"]], [46, 99])
         self.s3.put_object.assert_called_once()

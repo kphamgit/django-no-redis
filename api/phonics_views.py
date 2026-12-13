@@ -367,8 +367,8 @@ def phonics_videos(request):
 EXERCISE_TTL_SECONDS = 24 * 60 * 60
 LATEST_KEY = "phonics:latest"  # id of the most recently sent exercise
 # Students' handed-in recordings, under the same S3 root as Shadowing's (dev/ locally):
-# phuyenenglish/<root>audio/student_phonics_recordings/<phonics_id>/<user>_attempt<n>.wav
-STUDENT_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audio/student_phonics_recordings/"
+# phuyenenglish/<root>audios/student_phonics_recordings/<phonics_id>/<user>_attempt<n>.wav
+STUDENT_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/student_phonics_recordings/"
 _MAX_RECORDING_BYTES = 10 * 1024 * 1024
 
 

@@ -12,16 +12,17 @@ The Moby hyphenation list it reads is english/data/mhyph.txt.
 
 SIMPLIFIED AND DETAILED VERSIONS (taken from VoiceAnalyzer_Claude's copy, 2026-11-25)
 --------------------------------------------------------------------------------------
-Used by: the dictionary lookup and stored viet_pron_code -> DETAILED;
-Shadowing practice (api/shadowing_views.py) -> SIMPLIFIED.
+Everything uses the SIMPLIFIED version (the default): the dictionary (lookup, stored
+viet_pron_code, backfill), Shadowing practice and VoiceAnalyzer. DETAILED is kept, unused.
+VoiceAnalyzer has a copy of this file (VoiceAnalyzer/cmu_to_viet.py): copy it there after a change.
 
 Two versions of the code (respell_in_vietnamese's `detailed`, or respell_both):
 
-  SIMPLIFIED (detailed=False): one hyphen part per syllable, so each part
+  SIMPLIFIED (default, detailed=False): one hyphen part per syllable, so each part
   lines up with the word's IPA syllables (checked on 5,000 CMU dictionary
   words: no mismatches).
 
-  DETAILED (default in Django, detailed=True): the original Django output,
+  DETAILED (detailed=True; not used now): the original Django output,
   unchanged (checked identical on the same 5,000 words). It also sets some
   sounds off with an extra hyphen that isn't a syllable.
 
@@ -30,14 +31,14 @@ arpabet_to_vietnamese):
 
   Rule (detailed only)                  Detailed -> Simplified
   ------------------------------------  ---------------------------------------
-  Diphthong + coda n/m as its own       fine  fai-ờn -> fain,  time t(h)ai-ờm -> t(h)aim
+  Diphthong + coda n/m as its own       fine  fai-ờn -> fain,  time tai-ờm -> taim
     syllable ("ờn"/"ờm")
   Word-final dark L split off as "-ồ"   ball  bô-ồ -> bô(l),  volleyball vó-lì-bố-ồ -> vó-lì-bố(l)
                                           (simplified: the coda "(l)" rule applies instead)
   Final t/p repeated or split           about ờ-báo-t -> ờ-báot,  bat bát-t -> bát
-  Final đ/g/s split                     had há-đ -> háđ,  dog đố-g -> đốg,  kiss k(h)í-s -> k(h)ís
+  Final đ/g/s split                     had há-đ -> háđ,  dog đố-g -> đốg,  kiss kí-s -> kís
   Final "sh" split                      wash quo-sh -> quosh
-  "nt" split (ờn/ần/ền + t)             current k(h)ớ-rờn-t -> k(h)ớ-rờnt
+  "nt" split (ờn/ần/ền + t)             current kớ-rờn-t -> kớ-rờnt
   "-age/-edge" ending ệjh -> ệt-j(ờ)    average á-vờ-rệt-j(ờ) -> á-vờ-rệjh
   Fix-ups of the split forms            "ú-đ" -> "út-đ" (mood mút-đ -> múđ),  "kớ-s" -> "kớt-s"
 
@@ -337,6 +338,16 @@ ARPABET_VOWELS_TO_VIETNAMESE = {
 
 optional_r_array = ['ố', 'ó', 'ò', 'ơ', 'ồ']
 
+# ARPAbet consonant -> list of Vietnamese candidates, same format as the vowel table but
+# without a stress digit, e.g. "B": ["b"]. Read first by arpabet_to_vietnamese; a consonant
+# missing here falls back to ARPABET_CONSONANTS_TO_VIETNAMESE_EXCEPTIONS below, then to its
+# own code in lower case ("B" -> "b").
+ARPABET_CONSONANTS_TO_VIETNAMESE = {
+    "TH": ["th"],
+    "DH": ["TH"],
+    "CH": ["tch"]
+}
+
 ARPABET_CONSONANTS_TO_VIETNAMESE_EXCEPTIONS = {
     "HH": ["h"],
     "D": ["đ"],
@@ -379,13 +390,27 @@ def _rule_ih_before_l(phonemes, i):
     return None
 
 
+def _rule_k_before_w(phonemes, i):
+    """K immediately followed by W -> just W's "qu", absorbing the K: Vietnamese "qu" already
+    sounds like K + W. e.g. quick -> "quík" (not "kquík"), square -> "sque(r)". Only while W
+    is written "qu" in the consonant tables.
+    """
+    if phonemes[i] == "K" and i + 1 < len(phonemes) and phonemes[i + 1] == "W":
+        w = (ARPABET_CONSONANTS_TO_VIETNAMESE.get("W")
+             or ARPABET_CONSONANTS_TO_VIETNAMESE_EXCEPTIONS.get("W") or ["w"])
+        if all(c.startswith("qu") for c in w):
+            return w, 2
+    return None
+
+
 # Register add-on rules here (order matters: first match wins).
 _CONTEXT_RULES = [
     _rule_ih_before_l,
+    _rule_k_before_w,
 ]
 
 
-def arpabet_to_vietnamese(phonemes, next_phoneme=None, detailed=True):
+def arpabet_to_vietnamese(phonemes, next_phoneme=None, detailed=False):
     """Render a run of ARPAbet phonemes as its distinct Vietnamese alternatives.
     `next_phoneme` is the ARPAbet phoneme that follows this span in the word (or
     None if the span ends the word); it controls whether a rhotic r is
@@ -435,11 +460,12 @@ def arpabet_to_vietnamese(phonemes, next_phoneme=None, detailed=True):
                 slots.append(cands)                          # else keep plain "ơr"
                 seen_vowel = True
             else:
-                # Vowel table first; then the consonant exceptions table (e.g.
-                # "D" -> "đ", "HH" -> "h", "W" -> "qu"); otherwise a plain
+                # Vowel table first; then the consonant table; then the consonant
+                # exceptions table (e.g. "D" -> "đ", "HH" -> "h", "W" -> "qu"); otherwise a plain
                 # lowercase fallback, e.g. "B" -> "b", "NG" -> "ng".
                 slots.append(
                     ARPABET_VOWELS_TO_VIETNAMESE.get(p)
+                    or ARPABET_CONSONANTS_TO_VIETNAMESE.get(p)
                     or ARPABET_CONSONANTS_TO_VIETNAMESE_EXCEPTIONS.get(p)
                     or [p.lower()]
                 )
@@ -460,7 +486,7 @@ def arpabet_to_vietnamese(phonemes, next_phoneme=None, detailed=True):
     return list(dict.fromkeys(renders))
 
 
-def respell_in_vietnamese(word, part_of_speech=None, steps=None, flap_t=True, detailed=True):
+def respell_in_vietnamese(word, part_of_speech=None, steps=None, flap_t=True, detailed=False):
     """Convert an English word to its Vietnamese pronunciation alternatives, with
     syllables joined by "-". Syllabifies the word, runs the phonemes through
     modify_arpabet_stress (POS- and syllable-count-aware adjustments), converts each
@@ -476,8 +502,8 @@ def respell_in_vietnamese(word, part_of_speech=None, steps=None, flap_t=True, de
     appended to it -- each entry is {"title", "value", "detail"} -- for the
     teacher-facing "pipeline" view.
 
-    `detailed` True (default; the dictionary): the DETAILED code, which also sets some
-    sounds off with an extra hyphen (fai-ờn, bô-ồ, ờ-báo-t, há-đ, ...). False (Shadowing):
+    `detailed` True (not used now): the DETAILED code, which also sets some
+    sounds off with an extra hyphen (fai-ờn, bô-ồ, ờ-báo-t, há-đ, ...). False (default):
     the SIMPLIFIED code, one hyphen part per syllable (see the module docstring).
     """
     def _trace(title, value, detail):
@@ -707,49 +733,20 @@ def respell_in_vietnamese(word, part_of_speech=None, steps=None, flap_t=True, de
                "Alternatives with an OPEN syllable ending in \"â\"/\"ấ\"/\"ầ\" are dropped "
                "(that vowel needs a coda or glide in Vietnamese); if all would be dropped, "
                "the unfiltered list is kept.")
-    # Word-initial "t" is the ASPIRATED t, shown as "t(h)" (e.g. top -> t(h)óp). A
-    # plain "t" -- the NON-ASPIRATED t -- is left as is: a "t" after a consonant
-    # ("stop"), the "th" digraph, or a "t" in a "tr" cluster (truck -> trớk, not
-    # t(h)rớk), where the t is not aspirated.
-    _before_th = list(alternatives)
-    alternatives = [
-        "t(h)" + a[1:] if a.startswith("t") and not a.startswith("th") and not a.startswith("tr") else a
-        for a in alternatives
-    ]
-    if alternatives != _before_th:
-        _trace("Aspirated t", " / ".join(dict.fromkeys(alternatives)),
-               "A word-initial \"t\" is the ASPIRATED t, written \"t(h)\" (e.g. top -> "
-               "t(h)óp). A plain \"t\" is left as is: after a consonant (\"stop\"), the "
-               "\"th\" digraph, or a \"tr\" cluster (truck -> trớk).")
-
-    # (No aspirated-"p" rule: an aspirated "p" isn't a sound Vietnamese uses, so a
-    # word-initial "p" is left plain -- unlike the aspirated "t"/"k" above/below.)
-
-    # A word-initial "k" is the ASPIRATED k, written "k(h)" (e.g. key -> k(h)í:,
-    # cat -> k(h)át). A "k" that is not word-initial -- the NON-ASPIRATED k -- is
-    # left as is: a "k" after "s" (sky, ski) and a word-medial "k" both stay plain.
-    _before_kh = list(alternatives)
-    alternatives = [
-        "k(h)" + a[1:] if a.startswith("k") and not a.startswith("k(h)") else a
-        for a in alternatives
-    ]
-    if alternatives != _before_kh:
-        _trace("Aspirated k", " / ".join(dict.fromkeys(alternatives)),
-               "A word-initial \"k\" is the ASPIRATED k, written \"k(h)\" (e.g. cat -> "
-               "k(h)át). A NON-ASPIRATED k -- after \"s\" (sky/ski) or word-medial -- is "
-               "left as is.")
+    # (No aspiration rule: a word-initial "t", "p" or "k" is left plain, e.g. top -> tóp,
+    # cat -> kát.)
 
     # Detailed (the Django original): released final sounds set off with a hyphen; simplified:
     # only the proper "c" coda after u/a/â.
     if detailed:
         # A word-final "sh" isn't a valid Vietnamese coda, so split it off with a
-        # hyphen: wash -> quó-sh. (A final "ch" IS valid, so teach -> t(h)ích stays.)
+        # hyphen: wash -> quó-sh. (A final "ch" IS valid, so teach -> titch stays.)
         _before_sh = list(alternatives)
         alternatives = [a[:-2] + "-sh" if a.endswith("sh") else a for a in alternatives]
         if alternatives != _before_sh:
             _trace("Final sh split", " / ".join(dict.fromkeys(alternatives)),
                    "A word-final \"sh\" isn't a valid Vietnamese coda, so it's set off with a "
-                   "hyphen (wash -> quó-sh). A final \"ch\" IS valid, so teach -> t(h)ích stays.")
+                   "hyphen (wash -> quó-sh). A final \"ch\" IS valid, so teach -> titch stays.")
 
         # A word-final coda "đ" (D), "g" (G) or "s" (S/ss) isn't a valid Vietnamese
         # coda, so set it off with a hyphen: had -> há-đ, dog -> đố-g, kiss -> ki-s.
@@ -765,13 +762,18 @@ def respell_in_vietnamese(word, part_of_speech=None, steps=None, flap_t=True, de
                    "A word-final \"đ\" (D), \"g\" (G) or \"s\" (S/ss) isn't a valid Vietnamese "
                    "coda, so it's set off with a hyphen (had -> há-đ, dog -> đố-g, kiss -> ki-s).")
 
-        # An "ớ"/"ấ" vowel directly before a split coda "-s" takes an added "t" coda:
-        # "kớ-s" -> "kớt-s", "kấ-s" -> "kất-s".
+        # A word-final "kớ-s"/"kấ-s" takes an added "t" coda before the split coda "-s":
+        # discuss "đì-skớ-s" -> "đì-skớt-s". Only at the END of the word: elsewhere the "s"
+        # starts the next syllable (discussion "đì-skớ-shờn", accustom "ờ-kớ-stờm"). A word
+        # that is only "kớ-s" (cuss) is left as is.
         _before_ts = list(alternatives)
-        alternatives = [a.replace("kớ-s", "kớt-s").replace("kấ-s", "kất-s") for a in alternatives]
+        alternatives = [
+            a[:-2] + "t-s" if len(a) > 4 and a.endswith(("kớ-s", "kấ-s")) else a
+            for a in alternatives
+        ]
         if alternatives != _before_ts:
             _trace("Insert t before coda s", " / ".join(dict.fromkeys(alternatives)),
-                   "\"kớ-s\" becomes \"kớt-s\" and \"kấ-s\" becomes \"kất-s\": the ớ/ấ vowel takes "
+                   "A word-final \"kớ-s\" becomes \"kớt-s\" and \"kấ-s\" becomes \"kất-s\": the ớ/ấ vowel takes "
                    "an added \"t\" coda before the split coda \"s\".")
 
         # EXPERIMENTAL (added last so it's easy to remove): a WORD-FINAL coda "t"/"p"
@@ -808,7 +810,7 @@ def respell_in_vietnamese(word, part_of_speech=None, steps=None, flap_t=True, de
                    "A stop after a consonant (cluster, e.g. \"post\") is left as is.")
 
         # Split a coda "t" off an "ờn"/"ần"/"ền" + t sequence with a hyphen:
-        # "ờnt" -> "ờn-t", "ầnt" -> "ần-t", "ềnt" -> "ền-t" (e.g. current -> k(h)ớ-rờn-t).
+        # "ờnt" -> "ờn-t", "ầnt" -> "ần-t", "ềnt" -> "ền-t" (e.g. current -> kớ-rờn-t).
         _before_nt = list(alternatives)
         alternatives = [
             a.replace("ờnt", "ờn-t").replace("ầnt", "ần-t").replace("ềnt", "ền-t")
@@ -817,7 +819,7 @@ def respell_in_vietnamese(word, part_of_speech=None, steps=None, flap_t=True, de
         if alternatives != _before_nt:
             _trace("Split nt (ờn/ần/ền + t)", " / ".join(dict.fromkeys(alternatives)),
                    "A coda \"t\" after \"ờn\"/\"ần\"/\"ền\" is set off with a hyphen "
-                   "(\"ờnt\" -> \"ờn-t\"), e.g. current -> k(h)ớ-rờn-t.")
+                   "(\"ờnt\" -> \"ờn-t\"), e.g. current -> kớ-rờn-t.")
 
         # "úk" isn't a valid Vietnamese spelling (the coda /k/ after "u" is written "c"),
         # so rewrite it as "úc-k": the proper coda "úc" plus a split-off released "-k".
