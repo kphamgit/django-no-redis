@@ -75,6 +75,7 @@ urlpatterns = [
     path("shadowing/take_recording/<int:take_id>/", shadowing_views.shadowing_take_recording, name="shadowing-take-recording"),
     path("shadowing/student_recordings/<int:pk>/", shadowing_views.shadowing_take_detail, name="shadowing-take-detail"),
     path("shadowing/delete_takes/", shadowing_views.shadowing_delete_takes, name="shadowing-delete-takes"),
+    path("shadowing/judge_take/", shadowing_views.shadowing_judge_take, name="shadowing-judge-take"),
 
     # PhonicsAnalyser: isolated phonics & voiceless training pipeline via VoiceAnalyzer (/api/v1/phonics/*)
     path("phonics/attempt/", phonics_views.phonics_attempt, name="phonics-attempt"),
@@ -86,6 +87,10 @@ urlpatterns = [
     path("phonics/submit/", phonics_views.phonics_submit, name="phonics-submit"),
     path("phonics/results/", phonics_views.phonics_results, name="phonics-results"),
     path("phonics/recording/", phonics_views.phonics_recording, name="phonics-recording"),
+    path("phonics/question_sounds/", phonics_views.phonics_question_sounds, name="phonics-question-sounds"),
+    path("phonics/assess_question/", phonics_views.phonics_assess_question, name="phonics-assess-question"),
+    path("phonics/question_takes/", phonics_views.phonics_question_takes, name="phonics-question-takes"),
+    path("phonics/judge_take/", phonics_views.phonics_judge_take, name="phonics-judge-take"),
 
     # Isolated IPA Training pipeline (/api/v1/phonics/ipa/*)
     path("ipa/config/", ipa_views.ipa_config, name="ipa-config"),

@@ -135,7 +135,7 @@ AWS_STORAGE_BUCKET_NAME = os.environ.get('AWS_STORAGE_BUCKET_NAME')
 AWS_S3_REGION_NAME = os.environ.get('AWS_S3_REGION_NAME')
 
 # Folder the shadowing audio goes under in the bucket: empty on Heroku (production uses
-# audios/temp_shadowing_sentences/, audios/shadowing_tests/, audios/library/), "dev/" in a local .env,
+# audios/shadowing_reference_sentences/, audios/shadowing_tests/, audios/library/), "dev/" in a local .env,
 # so local testing writes under dev/ and never mixes with production's files.
 SHADOWING_S3_ROOT = config('SHADOWING_S3_ROOT', default='')
 if SHADOWING_S3_ROOT and (not SHADOWING_S3_ROOT.endswith('/') or SHADOWING_S3_ROOT.startswith('/') or '..' in SHADOWING_S3_ROOT):

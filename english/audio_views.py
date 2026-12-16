@@ -11,6 +11,7 @@ from api.models import Audio
 from .audio import (AUDIO_PREFIX, TtsInputError, check_library, create_audio, delete_audio,
                     delete_stray_file, existing_keys, keywords_from, maybe_delete_unused_audios,
                     read_audio, search_audios)
+from .phonics_audio import FOLDERS as PHONICS_FOLDERS, copy_to_library, list_phonics
 from .sentence_audio import SentenceAudioError, build_sentence_mp3, save_sentence_audio
 from .word_audio import WordAudioError, create_word_audio, existing_words
 from .serializers import AudioSerializer
@@ -63,6 +64,34 @@ def audios(request):
     except Exception as e:
         print("create_audio failed:", e)
         return Response({"error": f"Generating the voice failed: {e}"}, status=502)
+    maybe_delete_unused_audios()
+    return Response(AudioSerializer(audio).data, status=201)
+
+
+@api_view(["GET", "POST"])
+def audios_phonics(request):
+    """The phonics recordings in S3 (english/phonics_audio.py).
+    GET ?folder=letters|words: [{key, name, group (the subfolder, e.g. "voiced", or ""), voice, url}].
+    POST {key}: copy that file into the library, for a question to use. 201 + the new audio."""
+    denied = _teachers_only(request)
+    if denied:
+        return denied
+    if request.method == "GET":
+        folder = request.query_params.get("folder")
+        if folder not in PHONICS_FOLDERS:
+            return Response({"error": f"folder must be one of: {', '.join(PHONICS_FOLDERS)}."}, status=400)
+        try:
+            return Response(list_phonics(folder))
+        except Exception as e:
+            print("list_phonics failed:", e)
+            return Response({"error": "Getting the phonics audio from S3 failed."}, status=502)
+    try:
+        audio = copy_to_library(request.data.get("key"), created_by=request.user)
+    except ValueError as e:
+        return Response({"error": str(e)}, status=400)
+    except Exception as e:
+        print("copy_to_library failed:", e)
+        return Response({"error": "Copying the phonics audio failed."}, status=502)
     maybe_delete_unused_audios()
     return Response(AudioSerializer(audio).data, status=201)
 
@@ -189,7 +218,7 @@ def audio_file(request, pk):
     except Exception as e:
         print("audio_file: can't read", audio.s3_key, e)
         return Response({"error": "The audio file couldn't be read from S3."}, status=502)
-    return HttpResponse(body, content_type="audio/mpeg")
+    return HttpResponse(body, content_type="audio/wav" if audio.s3_key.endswith(".wav") else "audio/mpeg")
 
 
 @api_view(["POST"])

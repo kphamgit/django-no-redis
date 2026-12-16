@@ -200,7 +200,7 @@ class PhonicsSendTests(SimpleTestCase):
     def test_teacher_send_publishes_prompt(self):
         r_conn = MagicMock()
         with patch.object(phonics_views.settings, "R_CONN", r_conn, create=True):
-            res = self._post({"letters": "B, sh  th", "voice": "voiced_english"}, self.teacher)
+            res = self._post({"letters": "B, sh,  th", "voice": "voiced_english"}, self.teacher)
         self.assertEqual(res.status_code, 200)
         body = json.loads(res.content)
         self.assertEqual(body["letters"], ["b", "sh", "th"])
@@ -225,17 +225,17 @@ class PhonicsSendTests(SimpleTestCase):
         for link in links:
             r_conn = MagicMock()
             with patch.object(phonics_views.settings, "R_CONN", r_conn, create=True):
-                res = self._post({"letters": "s", "voice": "voiceless", "video_url": link}, self.teacher)
+                res = self._post({"letters": "s, s", "voice": "voiceless", "video_url": link}, self.teacher)
             self.assertEqual(res.status_code, 200, link)
             self.assertEqual(json.loads(res.content)["video_id"], "dQw4w9WgXcQ", link)
             self.assertEqual(json.loads(r_conn.publish.call_args.args[1])["content"]["video_id"], "dQw4w9WgXcQ")
 
     def test_no_video_and_bad_video_links(self):
         with patch.object(phonics_views.settings, "R_CONN", MagicMock(), create=True):
-            res = self._post({"letters": "s", "voice": "voiceless"}, self.teacher)
+            res = self._post({"letters": "s, s", "voice": "voiceless"}, self.teacher)
             self.assertIsNone(json.loads(res.content)["video_id"])
             for bad in ("https://vimeo.com/123", "https://evil.example/watch?v=dQw4w9WgXcQ", "https://youtu.be/short"):
-                res = self._post({"letters": "s", "voice": "voiceless", "video_url": bad}, self.teacher)
+                res = self._post({"letters": "s, s", "voice": "voiceless", "video_url": bad}, self.teacher)
                 self.assertEqual(res.status_code, 400, bad)
 
     def test_custom_sounds_with_inner_hyphen(self):
@@ -257,8 +257,14 @@ class PhonicsSendTests(SimpleTestCase):
 
     def test_voice_defaults_to_voiceless(self):
         with patch.object(phonics_views.settings, "R_CONN", MagicMock(), create=True):
-            res = self._post({"letters": "s"}, self.teacher)
+            res = self._post({"letters": "s, s"}, self.teacher)
         self.assertEqual(json.loads(res.content)["voice"], "voiceless")
+
+    def test_one_word_alone_can_be_sent(self):
+        with patch.object(phonics_views.settings, "R_CONN", MagicMock(), create=True):
+            res = self._post({"letters": "ease", "voice": "voiced_english"}, self.teacher)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(json.loads(res.content)["letters"], ["ease"])
 
     def test_students_cannot_send(self):
         r_conn = MagicMock()
@@ -278,6 +284,10 @@ class PhonicsSendTests(SimpleTestCase):
                 {"letters": "z, b-", "voice": "voiced_english"},  # nor marked voiceless
                 {"letters": "is", "voice": "voiced_vietnamese"},  # words: English only
                 {"letters": "s--"},
+                {"letters": "z z is", "voice": "voiced_english"},       # no commas
+                {"letters": "s"},                                        # a letter alone
+                {"letters": "sh-", "voice": "voiced_english"},           # a digraph alone
+                {"letters": "z, z, is, is", "voice": "voiced_english"},  # more than 3
             ):
                 self.assertEqual(self._post(data, self.teacher).status_code, 400, data)
         r_conn.publish.assert_not_called()
@@ -404,7 +414,7 @@ class PhonicsSubmitTests(SimpleTestCase):
         self.s3.put_object.assert_not_called()
 
     def test_show_letters_reaches_the_students(self):
-        req = self.factory.post("/api/phonics/send/", {"letters": "s", "show_letters": "true"}, format="multipart")
+        req = self.factory.post("/api/phonics/send/", {"letters": "s, s", "show_letters": "true"}, format="multipart")
         force_authenticate(req, user=self.teacher)
         self.assertTrue(json.loads(phonics_views.phonics_send(req).content)["show_letters"])
         self.assertTrue(self.redis.published[-1][1]["content"]["show_letters"])

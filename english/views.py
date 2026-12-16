@@ -602,6 +602,9 @@ class QuestionCloneView(generics.CreateAPIView):
                 button_cloze_options=original_question.button_cloze_options,
                 video_segment_id=original_question.video_segment_id,
                 timeout = original_question.timeout,
+                # How a Shadowing, Speaking or Phonics question is scored (e.g. its target sound).
+                hide_text=original_question.hide_text,
+                scoring_options=original_question.scoring_options,
             )
             return Response(QuestionSerializer(cloned_question).data, status=201)
         

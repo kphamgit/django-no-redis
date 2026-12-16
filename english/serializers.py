@@ -38,6 +38,24 @@ class QuestionSerializer(serializers.ModelSerializer):
         "hide_text", "scoring_options"]
         #fields = '__all__'
 
+    def validate(self, attrs):
+        # A Phonics question (15) is scored by its content, so it must be readable ("z, z, is").
+        from api.phonics_views import PHONICS_QUESTION_FORMAT, question_target
+        format = attrs.get("format", getattr(self.instance, "format", None))
+        if format == PHONICS_QUESTION_FORMAT and ("content" in attrs or self.instance is None):
+            try:
+                question_target(attrs.get("content"))
+            except ValueError as e:
+                raise serializers.ValidationError({"error": str(e)})
+            # The target sound was chosen from the old items: changing only the items (the questions
+            # table) could leave a question that can't be scored.
+            old = self.instance
+            if (old and "scoring_options" not in attrs and attrs.get("content") != old.content
+                    and (old.scoring_options or {}).get("target_sound")):
+                raise serializers.ValidationError({"error": "This question has a target sound: "
+                                                   "change its content with the Edit button."})
+        return attrs
+
 class UnitSerializer(serializers.ModelSerializer):
     #quizzes = QuizSerializer(many=True, read_only=True)
     class Meta:

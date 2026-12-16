@@ -134,13 +134,14 @@ def synthesize(text, provider, voice, speed=None):
 
 
 def store_audio(mp3, text, provider, voice, speed=None, created_by=None, *, made_for="question",
-                kept=False, keywords=None, shadowing_options=None, shown_text=None):
-    """Store an MP3 as a new audio: the file in S3 at audios/library/<uuid>.mp3, then its Audio row.
+                kept=False, keywords=None, shadowing_options=None, shown_text=None, ext="mp3"):
+    """Store an MP3 (or, with ext "wav", a WAV: a phonics recording, see phonics_audio.py) as a new audio: the file in S3 at audios/library/<uuid>.mp3, then its Audio row.
     `text` is what was spoken (plain, or the SSML / tagged text it was made from); shown_text, if
     given, is what students see (otherwise `text` without its markup)."""
-    s3_key = f"{AUDIO_PREFIX}{uuid.uuid4()}.mp3"
+    s3_key = f"{AUDIO_PREFIX}{uuid.uuid4()}.{ext}"
     s3 = _s3()
-    s3.put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key, Body=mp3, ContentType="audio/mpeg")
+    s3.put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key, Body=mp3,
+                  ContentType="audio/wav" if ext == "wav" else "audio/mpeg")
     text = (text or "").strip()
     plain = plain_text(text)
     try:
