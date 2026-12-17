@@ -380,6 +380,9 @@ class StudentShadowing(models.Model):
     # targeted pair, e.g. "1 / 2 targeted links linked\nmake_it: linked\nturn_it: not linked
     # (Pause detected ...)". "" when linking wasn't checked.
     words_link_assessment = models.TextField(blank=True, default="")
+    # The student page's own transcription of the take (OpenAI, /api/speech-to-text/), sent with
+    # Submit; "" when it failed or wasn't sent (older pages).
+    openai_transcription = models.TextField(blank=True, default="")
     options = models.JSONField(default=dict, blank=True)     # the teacher's scoring options
     evaluation = models.JSONField(default=dict, blank=True)  # VoiceAnalyzer_Claude's full reply
     created_at = models.DateTimeField(auto_now_add=True)

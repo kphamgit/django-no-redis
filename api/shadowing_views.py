@@ -454,15 +454,20 @@ def shadowing_send(request):
     For Speaking: the same exercise, but the students get audio_url null, so no Play button, and
     no Vietnamese pronunciation code or linking hints, and say the sentence on their own; the
     reference and targeted words are still kept for scoring).
+    no_assessment ("true"): the teacher scores the students by ear. The students get no Get Score
+    button (no_assessment true in the prompt): Submit hands the recording straight in
+    (shadowing_submit, no take_token) and the teacher gets it without an evaluation. No reference
+    and no scoring options are needed then.
     Returns {shadowing_id, audio_url}."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
     mode = "speaking" if request.data.get("mode") == "speaking" else "shadowing"
+    no_assessment = str(request.data.get("no_assessment", "")).lower() == "true"
     reference = request.FILES.get("reference_file")
     sentence = _clean_sentence(request.data.get("sentence"))
     if not sentence:
         return JsonResponse({"error": "The sentence is required."}, status=400)
-    if not reference and not _reference_optional(request.data):
+    if not reference and not no_assessment and not _reference_optional(request.data):
         return JsonResponse({"error": NO_REFERENCE_ERROR}, status=400)
 
     shadowing_id = uuid.uuid4().hex[:12]
@@ -482,6 +487,7 @@ def shadowing_send(request):
         "s3_key": s3_key,
         "sent_at": timezone.now().isoformat(),
         "mode": mode,
+        "no_assessment": no_assessment,
         "options": _options_from(request.data),
     }
     settings.R_CONN.set(_exercise_key(shadowing_id), json.dumps(exercise), ex=EXERCISE_TTL_SECONDS)
@@ -500,6 +506,8 @@ def shadowing_send(request):
             "shadowing_id": shadowing_id,
             "sentence": sentence,
             "mode": mode,
+            # The teacher scores by ear: no Get Score, Submit sends the recording as it is.
+            "no_assessment": no_assessment,
             # Speaking: nothing to listen to (the reference only serves the scoring).
             "audio_url": None if speaking else audio_url,
             # So the students know before recording which words are checked: the stress words
@@ -541,6 +549,8 @@ def shadowing_assess(request):
     exercise = _load_exercise(request.data.get("shadowing_id"))
     if exercise is None:
         return JsonResponse({"error": "This shadowing exercise has expired."}, status=404)
+    if exercise.get("no_assessment"):
+        return JsonResponse({"error": "Your teacher scores this one: just submit your recording."}, status=400)
     recorded = request.FILES.get("recorded_file")
     if not recorded:
         return JsonResponse({"error": "No recording was sent."}, status=400)
@@ -572,29 +582,37 @@ def shadowing_submit(request):
     """A student hands in a take scored by shadowing_assess. Multipart: shadowing_id, take_token
     (from shadowing_assess), recorded_file (the same recording). Keeps the take (S3 + the
     students_shadowing row, see _save_take) and the result for the teacher (Redis), relays it to
-    them ("shadowing_result") and returns {attempt}. Each token hands in once."""
+    them ("shadowing_result") and returns {attempt}. Each token hands in once.
+    A no_assessment exercise (see shadowing_send) takes no take_token: the recording is kept and
+    relayed as it is, with evaluation null (the row's evaluation is {}).
+    openai_transcription (optional): the student's page's own transcription of the take (OpenAI,
+    /api/speech-to-text/), passed on to the teacher in the result as it is (display only)."""
     exercise = _load_exercise(request.data.get("shadowing_id"))
     if exercise is None:
         return JsonResponse({"error": "This shadowing exercise has expired."}, status=404)
     recorded = request.FILES.get("recorded_file")
     if not recorded:
         return JsonResponse({"error": "No recording was sent."}, status=400)
-    token = str(request.data.get("take_token") or "")
-    raw = settings.R_CONN.get(_scored_take_key(token)) if re.fullmatch(r"[0-9a-f]{32}", token) else None
-    scored = json.loads(raw) if raw else None
     user_name = request.user.username
-    if not scored or scored["user_name"] != user_name or scored["shadowing_id"] != exercise["shadowing_id"]:
-        return JsonResponse({"error": "Get your score first (or it was already submitted)."}, status=400)
     recorded_bytes = recorded.read()
-    if hashlib.sha256(recorded_bytes).hexdigest() != scored["recording_sha256"]:
-        return JsonResponse({"error": "That isn't the recording you got the score for."}, status=400)
-    settings.R_CONN.delete(_scored_take_key(token))
-    evaluation = scored["evaluation"]
+    if exercise.get("no_assessment"):
+        evaluation = None  # the teacher scores it by ear
+    else:
+        token = str(request.data.get("take_token") or "")
+        raw = settings.R_CONN.get(_scored_take_key(token)) if re.fullmatch(r"[0-9a-f]{32}", token) else None
+        scored = json.loads(raw) if raw else None
+        if not scored or scored["user_name"] != user_name or scored["shadowing_id"] != exercise["shadowing_id"]:
+            return JsonResponse({"error": "Get your score first (or it was already submitted)."}, status=400)
+        if hashlib.sha256(recorded_bytes).hexdigest() != scored["recording_sha256"]:
+            return JsonResponse({"error": "That isn't the recording you got the score for."}, status=400)
+        settings.R_CONN.delete(_scored_take_key(token))
+        evaluation = scored["evaluation"]
 
     results_key = _results_key(exercise["shadowing_id"])
     previous = settings.R_CONN.hget(results_key, user_name)
     redis_attempt = json.loads(previous)["attempt"] if previous else 0
-    take = _save_take(request.user, exercise, evaluation, recorded_bytes, redis_attempt)
+    openai_transcription = str(request.data.get("openai_transcription") or "").strip()[:1000]
+    take = _save_take(request.user, exercise, evaluation or {}, recorded_bytes, redis_attempt, openai_transcription)
     result = {
         "user_name": user_name,
         "shadowing_id": exercise["shadowing_id"],
@@ -604,6 +622,8 @@ def shadowing_submit(request):
         "take_id": take["id"] if take["recording_s3_key"] else None,
         "at": timezone.now().isoformat(),
         "evaluation": evaluation,
+        # The student page's OpenAI transcription, shown to the teacher on its own line.
+        "openai_transcription": openai_transcription or None,
     }
     settings.R_CONN.hset(results_key, user_name, json.dumps(result))
     settings.R_CONN.expire(results_key, EXERCISE_TTL_SECONDS)
@@ -640,7 +660,7 @@ def _link_assessment(evaluation):
     return "\n".join(lines)
 
 
-def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt):
+def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt, openai_transcription=""):
     """Keeps a student's take: the recording in S3 under STUDENT_RECORDINGS_PREFIX and a row in
     students_shadowing (StudentShadowing). attempt = 1, 2, 3... per student and exercise, one more
     than the highest kept in the database or in Redis. A failed upload or save is logged and
@@ -678,6 +698,7 @@ def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt):
                     word_stress_score_pct=stress_check.get("score_pct"),
                     melody_score_pct=stress_check.get("pitch_direction_score_pct"),
                     words_link_assessment=_link_assessment(evaluation),
+                    openai_transcription=openai_transcription or "",
                     options=exercise.get("options") or {},
                     evaluation=evaluation,
                 )
@@ -717,6 +738,7 @@ def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt):
             "melody_score_pct": row.melody_score_pct,
             "words_link_assessment": row.words_link_assessment,
             "heard_transcript": summary.get("heard_transcript") or "",
+            "openai_transcription": row.openai_transcription,
             "evaluation": evaluation,
         }
         try:
@@ -1208,6 +1230,7 @@ def shadowing_student_recordings(request):
     Returns {prefix, limit, students: [user names], takes: [{id, user_name, shadowing_id, sentence,
     attempt, created_at, stress_words, stress_source, overall_score_pct, pronunciation_score_pct,
     stress_match_pct, word_stress_score_pct, melody_score_pct, heard_transcript,
+    openai_transcription (the student page's OpenAI transcription; "" when none),
     words_link_assessment (see _link_assessment; "" when linking wasn't checked), s3_key,
     file: {size, last_modified} | null, audio_url | null, reference_s3_key,
     reference_audio_url | null, verdict (the teacher's, see shadowing_judge_take) | null,
@@ -1263,7 +1286,7 @@ def shadowing_student_recordings(request):
         "reference_s3_key",
         "overall_score_pct", "pronunciation_score_pct", "stress_match_pct", "word_stress_score_pct",
         "melody_score_pct", "options__stress_words", "options__stress_source",
-        "evaluation__summary__heard_transcript", "words_link_assessment",
+        "evaluation__summary__heard_transcript", "words_link_assessment", "openai_transcription",
         # For takes saved before words_link_assessment existed: made from these instead.
         "evaluation__summary__strict_connected_speech", "evaluation__summary__connected_speech_summary",
         "evaluation__stage4_pronunciation__recorded_links",
@@ -1285,6 +1308,7 @@ def shadowing_student_recordings(request):
             "word_stress_score_pct": r["word_stress_score_pct"],
             "melody_score_pct": r["melody_score_pct"],
             "heard_transcript": r["evaluation__summary__heard_transcript"] or "",
+            "openai_transcription": r["openai_transcription"],
             "words_link_assessment": r["words_link_assessment"] or _link_assessment({
                 "summary": {
                     "strict_connected_speech": r["evaluation__summary__strict_connected_speech"],
