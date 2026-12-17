@@ -644,29 +644,20 @@ def speak_realtime(request):
 
     return StreamingHttpResponse(stream_audio(), content_type="audio/mpeg")
 
+from api.google_translate import translate_en_to_vi_google, translate_auto_google
+
+
 def translate_en_to_vi(text):
-    """Translate English text to Vietnamese with ChatGPT. Returns "" for empty
-    input, and "" (never raises) if the API call fails, so callers can include a
+    """Translate English text to Vietnamese with Google Cloud Translation. Returns "" for
+    empty input, and "" (never raises) if the API call fails, so callers can include a
     translation without risking the whole request."""
     text = (text or "").strip()
     if not text:
         return ""
     try:
-        resp = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": "You are a translator. Translate the user's "
-                 "English text into natural Vietnamese. Recognize idioms and figurative "
-                 "expressions and translate the intended meaning, not word-for-word; use the "
-                 "natural Vietnamese equivalent (e.g. \"He is chicken\" -> \"Anh ấy nhát gan\"). "
-                 "Reply with only the Vietnamese translation — no quotes, no notes, no English."},
-                {"role": "user", "content": text},
-            ],
-            temperature=0.2,
-        )
-        return (resp.choices[0].message.content or "").strip()
+        return translate_en_to_vi_google(text)
     except Exception as e:
-        print("translate_en_to_vi failed:", e)
+        print("translate_en_to_vi (Google) failed:", e)
         return ""
 
 
@@ -681,23 +672,9 @@ def translate_auto(request):
             text = (request.POST.get('text') or '').strip()
         if not text:
             return JsonResponse({'translation': ''})
-        resp = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content":
-                 "You are a translator between English and Vietnamese. Detect the language of the "
-                 "user's text: if it is Vietnamese, translate it into natural English; otherwise "
-                 "translate it into natural Vietnamese. Recognize idioms and figurative expressions "
-                 "and translate the intended meaning, not word-for-word; use the natural equivalent "
-                 "in the target language (e.g. \"He is chicken\" -> \"Anh ấy nhát gan\"). "
-                 "Reply with ONLY the translation — no quotes, no labels, no notes."},
-                {"role": "user", "content": text},
-            ],
-            temperature=0.2,
-        )
-        return JsonResponse({'translation': (resp.choices[0].message.content or "").strip()})
+        return JsonResponse({'translation': translate_auto_google(text)})
     except Exception as e:
-        print("translate_auto failed:", e)
+        print("translate_auto (Google) failed:", e)
         return JsonResponse({'translation': '', 'error': str(e)}, status=502)
 
 
@@ -715,26 +692,56 @@ _gemini_client = None
 
 def _get_gemini_client():
     """Lazily create and cache the Gemini client, so a missing GEMINI_API_KEY only
-    errors when Gemini is actually used (not at import time / for OpenAI calls)."""
+    errors when Gemini is actually used (not at import time)."""
     global _gemini_client
     if _gemini_client is None:
         from google import genai
         _gemini_client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
     return _gemini_client
 
+
+# If the main model is overloaded (503) or too slow, the lighter model answers instead.
+# Each try is capped so both together stay under gunicorn's 30-second request timeout.
+GEMINI_FALLBACK_MODEL = "gemini-flash-lite-latest"
+GEMINI_TRY_TIMEOUT_MS = 12000
+
+
+def _gemini_json(system, sentence):
+    """Send `sentence` with the `system` instructions to Gemini and return its JSON reply as
+    text. Tries GEMINI_GRAMMAR_MODEL, then GEMINI_FALLBACK_MODEL; raises the last error."""
+    from google.genai import types
+    last_error = None
+    for model in (GEMINI_GRAMMAR_MODEL, GEMINI_FALLBACK_MODEL):
+        try:
+            resp = _get_gemini_client().models.generate_content(
+                model=model,
+                contents=sentence,
+                config=types.GenerateContentConfig(
+                    system_instruction=system,
+                    temperature=0,
+                    response_mime_type="application/json",
+                    http_options=types.HttpOptions(timeout=GEMINI_TRY_TIMEOUT_MS),
+                ),
+            )
+            return resp.text or '{}'
+        except Exception as e:
+            print(f"Gemini {model} failed:", e)
+            last_error = e
+    raise last_error
+
 @csrf_exempt
 def grammar_check(request):
     """Check an English sentence for grammar errors, optionally scoped to a single
     cue, and explain in the requested language. Body (JSON or form):
-      {'sentence': str, 'cue': str (optional), 'language': 'vi'|'en' (optional),
-       'provider': 'openai'|'gemini' (optional, default 'openai')}
+      {'sentence': str, 'cue': str (optional), 'language': 'vi'|'en' (optional)}
     - 'cue' narrows the check, e.g. "be-verb", "articles", "verb tense".
       Omit it (or pass "" / "all") to check general grammar.
     - 'language' is the language of the explanation; defaults to Vietnamese.
-    - 'provider' picks the AI backend: OpenAI (ChatGPT) or Google Gemini.
+    Uses Google Gemini (a 'provider' field in the body is ignored).
     Returns {'status': 'correct'|'incorrect', 'wrong': '', 'fix': '', 'reason': '',
-             'provider': ...}. 'wrong'/'fix' quote the English words; 'reason' is in
+             'provider': 'gemini'}. 'wrong'/'fix' quote the English words; 'reason' is in
     the requested language."""
+    provider = 'gemini'
     try:
         if request.content_type == 'application/json':
             body = json.loads(request.body or '{}')
@@ -743,7 +750,6 @@ def grammar_check(request):
         sentence = (body.get('sentence') or '').strip()
         cue = (body.get('cue') or '').strip()
         language = (body.get('language') or 'vi').strip().lower()
-        provider = (body.get('provider') or 'openai').strip().lower()
 
         if not sentence:
             return JsonResponse({'status': '', 'wrong': '', 'fix': '', 'reason': '', 'provider': provider})
@@ -780,33 +786,7 @@ def grammar_check(request):
             f"explaining why it is grammatically correct."
         )
 
-        if provider == 'gemini':
-            # Gemini takes the instructions as system_instruction and returns JSON
-            # when asked via response_mime_type. Same prompt -> same JSON shape.
-            from google.genai import types
-            gclient = _get_gemini_client()
-            resp = gclient.models.generate_content(
-                model=GEMINI_GRAMMAR_MODEL,
-                contents=sentence,
-                config=types.GenerateContentConfig(
-                    system_instruction=system,
-                    temperature=0,
-                    response_mime_type="application/json",
-                ),
-            )
-            raw = resp.text or '{}'
-        else:
-            provider = 'openai'
-            resp = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": sentence},
-                ],
-                temperature=0,
-                response_format={"type": "json_object"},
-            )
-            raw = resp.choices[0].message.content or '{}'
+        raw = _gemini_json(system, sentence)
 
         data = json.loads(raw)
         return JsonResponse({
@@ -830,10 +810,10 @@ def grammar_fix(request):
     natural version, and explain the changes in Vietnamese. Unlike grammar_check
     (which flags a single error), this returns the WHOLE corrected sentence — meant
     for cleaning up a student's transcribed spoken sentence. Body (JSON or form):
-      {'sentence': str, 'cue': str (optional), 'provider': 'gemini'|'openai' (optional)}
+      {'sentence': str, 'cue': str (optional)}
     - 'cue' scopes what to fix, e.g. "grammar and word usage". Omit / "" / "all"
       fixes every kind of error.
-    - 'provider' defaults to 'gemini' (this feature's purpose), 'openai' also works.
+    Uses Google Gemini (a 'provider' field in the body is ignored).
     Returns {'original': ..., 'corrected': ..., 'changed': bool, 'explanation': ...
              (Vietnamese), 'provider': ...}. If already correct, 'corrected' equals
     'original' and 'changed' is false."""
@@ -845,7 +825,6 @@ def grammar_fix(request):
             body = request.POST
         sentence = (body.get('sentence') or '').strip()
         cue = (body.get('cue') or '').strip()
-        provider = (body.get('provider') or 'gemini').strip().lower()
 
         if not sentence:
             return JsonResponse({'original': '', 'corrected': '', 'changed': False,
@@ -875,31 +854,7 @@ def grammar_fix(request):
             f'"explanation" that it is already correct.'
         )
 
-        if provider == 'openai':
-            resp = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": sentence},
-                ],
-                temperature=0,
-                response_format={"type": "json_object"},
-            )
-            raw = resp.choices[0].message.content or '{}'
-        else:
-            provider = 'gemini'
-            from google.genai import types
-            gclient = _get_gemini_client()
-            resp = gclient.models.generate_content(
-                model=GEMINI_GRAMMAR_MODEL,
-                contents=sentence,
-                config=types.GenerateContentConfig(
-                    system_instruction=system,
-                    temperature=0,
-                    response_mime_type="application/json",
-                ),
-            )
-            raw = resp.text or '{}'
+        raw = _gemini_json(system, sentence)
 
         data = json.loads(raw)
         corrected = data.get('corrected', '') or sentence
