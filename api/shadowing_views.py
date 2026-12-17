@@ -699,6 +699,32 @@ def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt):
         print("shadowing: uploading the recording failed for", user.username, e)
         StudentShadowing.objects.filter(pk=row.pk).update(recording_s3_key="")
         s3_key = ""
+    if s3_key:
+        # The take as scored, next to the recording (<user>_attempt<n>.json), so it can be rescored
+        # from S3 alone (manage.py check_verdicts), like the quiz takes. A failed upload is logged.
+        record = {
+            "saved_at": row.created_at.isoformat(),
+            "recording": s3_key,
+            "take_id": row.pk,
+            "user_name": user.username,
+            "shadowing_id": shadowing_id,
+            "attempt": attempt,
+            "sentence": row.sentence,
+            "reference_s3_key": row.reference_s3_key,
+            "options": row.options,
+            "overall_score_pct": row.overall_score_pct,
+            "pronunciation_score_pct": row.pronunciation_score_pct,
+            "melody_score_pct": row.melody_score_pct,
+            "words_link_assessment": row.words_link_assessment,
+            "heard_transcript": summary.get("heard_transcript") or "",
+            "evaluation": evaluation,
+        }
+        try:
+            _s3().put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=record_key(s3_key),
+                             Body=json.dumps(record, ensure_ascii=False, indent=2, default=str).encode("utf-8"),
+                             ContentType="application/json")
+        except Exception as e:
+            print("shadowing: uploading the take's record failed for", user.username, e)
     return {"attempt": attempt, "recording_s3_key": s3_key, "id": row.pk}
 
 
@@ -778,8 +804,9 @@ def shadowing_assess_question(request):
         except Exception as e:
             print("shadowing_assess_question: can't read", question.audio.s3_key, e)
             return JsonResponse({"error": "The question's audio couldn't be read."}, status=502)
+    recorded_bytes = recorded.read()
     evaluation, error = _evaluate(
-        sentence, _options_from(options), reference_bytes, reference_name, recorded.read()
+        sentence, _options_from(options), reference_bytes, reference_name, recorded_bytes
     )
     if error:
         return error
@@ -801,7 +828,59 @@ def shadowing_assess_question(request):
         json.dumps({**take, "question_id": question.id, "user_name": request.user.username}),
         ex=QUESTION_TAKE_TTL_SECONDS,
     )
+    # Kept for the teacher to judge (teacher app: Students Shadowing Recordings → Shadowing Quiz
+    # Questions Recordings), with the checks the review page shows.
+    from .phonics_views import keep_question_take
+
+    stress_check = evaluation.get("word_stress_check") or {}
+    keep_question_take(
+        STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX, request.user, question, recorded_bytes, take,
+        pct=take["pct"], basis=take["basis"],
+        melody_score_pct=stress_check.get("pitch_direction_score_pct"),
+        pronunciation_score_pct=(evaluation.get("summary") or {}).get("pronunciation_score_pct"),
+        words_link_assessment=_link_assessment(evaluation),
+        heard_transcript=(evaluation.get("summary") or {}).get("heard_transcript") or "",
+        reference_s3_key=question.audio.s3_key if question.audio is not None else "",
+        evaluation=evaluation,
+    )
     return JsonResponse({**evaluation, "question_take": take})
+
+
+# Every checked take of a Shadowing (9) or Speaking (14) quiz question: <question id>/<time>-<user>-
+# <passed|failed>-<id>.wav + .json, and the teacher's verdict next to it (.judgement.json). A 30-day
+# S3 rule clears the folder.
+STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX = (
+    f"{settings.SHADOWING_S3_ROOT}audios/student_shadowing_question_recordings/")
+
+
+@api_view(["GET"])
+def shadowing_question_takes(request):
+    """Teacher only. The kept takes of Shadowing and Speaking questions: see
+    phonics_views.list_question_takes."""
+    from .phonics_views import list_question_takes
+
+    return list_question_takes(request, STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX)
+
+
+@api_view(["POST"])
+def shadowing_delete_question_takes(request):
+    """Teachers only: deletes kept takes of Shadowing / Speaking questions (see phonics_views.delete_takes)."""
+    from .phonics_views import delete_takes
+
+    return delete_takes(request, STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX)
+
+
+@api_view(["POST"])
+def shadowing_judge_question_take(request):
+    """Teacher only. The teacher's verdict on a kept take of a Shadowing / Speaking question, check by
+    check, as for a live take (shadowing_judge_take): JSON {key, melody (true / false / null), links:
+    [{pair, linked}], comment}. Returns the saved verdict."""
+    from .phonics_views import save_judgement
+
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    checks, error = _verdict_checks(request.data)
+    return error or save_judgement(request, STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX, checks)
 
 
 @api_view(["GET"])
@@ -1113,6 +1192,11 @@ def verdict_key(recording_key):
     return re.sub(r"\.wav$", "", recording_key) + VERDICT_SUFFIX
 
 
+def record_key(recording_key):
+    """<folder>/<user>_attempt<n>.wav -> <folder>/<user>_attempt<n>.json (see _save_take)"""
+    return re.sub(r"\.wav$", "", recording_key) + ".json"
+
+
 @api_view(["GET"])
 def shadowing_student_recordings(request):
     """Teacher only: the students' shadowing takes for the teacher app's Utils → Students
@@ -1160,7 +1244,7 @@ def shadowing_student_recordings(request):
     }
     # Whether the expiry rule is on: S3 puts the deletion date on a file a rule covers.
     rule_on = False
-    recordings = [o for k, o in objects.items() if not k.endswith(VERDICT_SUFFIX)]
+    recordings = [o for k, o in objects.items() if not k.endswith(".json")]  # not a take's record or verdict
     if recordings:
         newest = max(recordings, key=lambda o: o["LastModified"])
         try:
@@ -1243,7 +1327,7 @@ def shadowing_student_recordings(request):
             "url": get_s3_audio_url(o["Key"]),
         }
         for o in sorted(
-            (o for k, o in objects.items() if k not in row_keys and not k.endswith(VERDICT_SUFFIX)),
+            (o for k, o in objects.items() if k not in row_keys and not k.endswith(".json")),
             key=lambda o: o["LastModified"], reverse=True,
         )
     ]
@@ -1326,13 +1410,27 @@ def shadowing_delete_takes(request):
                 print("shadowing_delete_takes: can't delete", key, e)
                 failed.append(take_id)
                 continue
-            try:  # the teacher's verdict, if any (S3 ignores a missing key)
-                s3.delete_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=verdict_key(key))
-            except Exception as e:
-                print("shadowing_delete_takes: can't delete the verdict of", key, e)
+            for extra in (verdict_key(key), record_key(key)):  # its verdict and record, if any (S3 ignores a missing key)
+                try:
+                    s3.delete_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=extra)
+                except Exception as e:
+                    print("shadowing_delete_takes: can't delete", extra, e)
         row.delete()
         deleted.append(take_id)
     return JsonResponse({"deleted": deleted, "failed": failed})
+
+
+def _verdict_checks(data):
+    """({melody, links}, None) from a verdict's JSON, or (None, the error response)."""
+    melody = data.get("melody")
+    links = data.get("links")
+    if melody not in (True, False, None):
+        return None, JsonResponse({"error": "melody must be true, false or null."}, status=400)
+    if not isinstance(links, list) or len(links) > 50 or not all(
+            isinstance(l, dict) and isinstance(l.get("pair"), str) and l.get("linked") in (True, False, None)
+            for l in links):
+        return None, JsonResponse({"error": "links must be a list of {pair, linked}."}, status=400)
+    return {"melody": melody, "links": [{"pair": l["pair"][:100], "linked": l["linked"]} for l in links]}, None
 
 
 @api_view(["POST"])
@@ -1353,14 +1451,9 @@ def shadowing_judge_take(request):
     key = row.recording_s3_key
     if not key or not key.startswith(STUDENT_RECORDINGS_PREFIX):
         return JsonResponse({"error": "This take has no recording to judge."}, status=400)
-    melody = request.data.get("melody")
-    links = request.data.get("links")
-    if melody not in (True, False, None):
-        return JsonResponse({"error": "melody must be true, false or null."}, status=400)
-    if not isinstance(links, list) or len(links) > 50 or not all(
-            isinstance(l, dict) and isinstance(l.get("pair"), str) and l.get("linked") in (True, False, None)
-            for l in links):
-        return JsonResponse({"error": "links must be a list of {pair, linked}."}, status=400)
+    checks, error = _verdict_checks(request.data)
+    if error:
+        return error
     s3 = _s3()
     try:
         s3.head_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=key)
@@ -1369,8 +1462,7 @@ def shadowing_judge_take(request):
     verdict = {
         "judged_at": timezone.now().isoformat(),
         "judged_by": request.user.username,
-        "melody": melody,
-        "links": [{"pair": l["pair"][:100], "linked": l["linked"]} for l in links],
+        **checks,
         "comment": str(request.data.get("comment") or "")[:_VERDICT_COMMENT_MAX],
     }
     try:

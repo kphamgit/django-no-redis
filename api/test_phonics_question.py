@@ -108,7 +108,7 @@ class PhonicsQuestionTests(TestCase):
         uploads = [c.kwargs for c in self.s3.put_object.call_args_list]
         self.assertEqual(len(uploads), 4)  # a .wav and a .json per check
         wav, meta = uploads[0], uploads[1]
-        prefix = f"{phonics_views.STUDENT_PHONIC_RECORDINGS_PREFIX}{question.id}/"
+        prefix = f"{phonics_views.STUDENT_PHONICS_QUESTION_RECORDINGS_PREFIX}{question.id}/"
         self.assertTrue(wav["Key"].startswith(prefix) and wav["Key"].endswith("-t-failed-" + wav["Key"][-10:-4] + ".wav"))
         self.assertEqual((wav["Body"], wav["ContentType"]), (b"RIFF", "audio/wav"))
         self.assertEqual(meta["Key"], wav["Key"][:-4] + ".json")
@@ -161,8 +161,9 @@ class FakeS3:
         self.objects = {}
         self.saved = {}       # key -> LastModified
         self.expiration = {}  # key -> S3's Expiration header (a lifecycle rule covers it)
+        self.refuse_delete = set()  # keys S3 refuses to delete
 
-    def put_object(self, Bucket, Key, Body, ContentType):
+    def put_object(self, Bucket, Key, Body, ContentType=None):
         self.objects[Key] = Body
         self.saved[Key] = datetime(2026, 12, 1, 15, 30, tzinfo=dt_timezone.utc)
 
@@ -174,9 +175,16 @@ class FakeS3:
             res["Expiration"] = self.expiration[Key]
         return res
 
+    def delete_object(self, Bucket, Key):
+        if Key in self.refuse_delete:
+            raise RuntimeError("AccessDenied")
+        self.objects.pop(Key, None)
+        self.saved.pop(Key, None)
+
     def head_object(self, Bucket, Key):
         if Key not in self.objects:
             raise RuntimeError("404")
+        return {}
 
     def get_paginator(self, _name):
         paginator = MagicMock()
@@ -267,3 +275,48 @@ class PhonicsTakeReviewTests(TestCase):
             self.assertEqual(self.client.post("/api/phonics/judge_take/", data, format="json").status_code, 400, data)
         gone = key.rsplit("/", 1)[0] + "/gone"
         self.assertEqual(self.client.post("/api/phonics/judge_take/", {"key": gone, "words": []}, format="json").status_code, 404)
+
+
+class PhonicsLiveTakeReviewTests(TestCase):
+    """Live takes (Send To Students): listed with their kept result, and judged sound by sound."""
+
+    def setUp(self):
+        self.s3 = FakeS3()
+        presigner = MagicMock(generate_presigned_url=lambda op, Params, ExpiresIn: f"https://s3/{Params['Key']}")
+        for name, value in (("_s3", MagicMock(return_value=self.s3)), ("_presigner", MagicMock(return_value=presigner))):
+            p = patch.object(phonics_views, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.client = APIClient()
+        self.client.force_authenticate(User.objects.create_user("t", password="x", is_staff=True))
+        folder = f"{phonics_views.STUDENT_RECORDINGS_PREFIX}abc123/"
+        self.s3.put_object(None, folder + "minh_attempt1.wav", b"RIFF")  # an older take: no result kept
+        self.s3.put_object(None, folder + "minh_attempt2.wav", b"RIFF")
+        self.s3.put_object(None, folder + "minh_attempt2.json", json.dumps({
+            "user_name": "minh", "attempt": 2, "exercise": {"letters": ["z", "is"]},
+            "score": {"overall_score": 80, "grade": "Good", "feedback": [],
+                      "sounds": [{"target": "Z", "score": 90, "grade": "Excellent", "missing": False},
+                                 {"target": "IS", "score": 40, "grade": "Try Again", "missing": False}]}}).encode())
+        self.key = folder + "minh_attempt2"
+
+    def test_list_and_judge(self):
+        takes = self.client.get("/api/phonics/live_takes/").json()["takes"]
+        self.assertEqual(sorted(t["attempt"] for t in takes), [1, 2])
+        by_attempt = {t["attempt"]: t for t in takes}
+        self.assertIsNone(by_attempt[1]["record"])
+        self.assertEqual(by_attempt[2]["record"]["exercise"]["letters"], ["z", "is"])
+        self.assertEqual((by_attempt[2]["phonics_id"], by_attempt[2]["user_name"]), ("abc123", "minh"))
+        self.assertEqual(by_attempt[2]["audio_url"], f"https://s3/{self.key}.wav")
+
+        res = self.client.post("/api/phonics/judge_live_take/", {
+            "key": self.key, "words": [{"index": 1, "said_correctly": True}, {"index": 2, "said_correctly": True, "heard": "ɪz"}],
+            "comment": "fine"}, format="json")
+        self.assertEqual(res.status_code, 200)
+        judged = {t["attempt"]: t for t in self.client.get("/api/phonics/live_takes/").json()["takes"]}[2]
+        self.assertEqual([w["said_correctly"] for w in judged["judgement"]["words"]], [True, True])
+        # An older take has no result to judge against.
+        self.assertEqual(self.client.post("/api/phonics/judge_live_take/", {
+            "key": self.key.replace("attempt2", "attempt1"), "words": []}, format="json").status_code, 404)
+        # Other folders are refused.
+        self.assertEqual(self.client.post("/api/phonics/judge_live_take/", {
+            "key": "elsewhere/x", "words": []}, format="json").status_code, 400)

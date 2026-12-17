@@ -4,3 +4,5 @@ __pycache__/
 .env
 # Google Cloud service-account credentials (secret — never commit)
 google_tts_service_account.json
+# manage.py check_verdicts: students recordings, kept on this computer only
+/verdict_archive/

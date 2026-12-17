@@ -386,8 +386,13 @@ class PhonicsSubmitTests(SimpleTestCase):
         self.assertTrue(take["recording_s3_key"].endswith(f"audios/student_phonics_recordings/{phonics_id}/student1_attempt1.wav"))
         self.assertEqual(take["score"]["overall_score"], 72.4)
         self.assertEqual([s["score"] for s in take["score"]["sounds"]], [46, 99])
-        self.s3.put_object.assert_called_once()
-        self.assertEqual(self.s3.put_object.call_args.kwargs["Key"], take["recording_s3_key"])
+        # The recording, then the take's result next to it (kept for the teacher's verdict).
+        wav, meta = [c.kwargs for c in self.s3.put_object.call_args_list]
+        self.assertEqual(wav["Key"], take["recording_s3_key"])
+        self.assertEqual(meta["Key"], take["recording_s3_key"][:-4] + ".json")
+        record = json.loads(meta["Body"])
+        self.assertEqual((record["attempt"], record["score"], record["exercise"]["letters"]),
+                         (1, take["score"], json.loads(self.redis.get(phonics_views._exercise_key(phonics_id)))["letters"]))
         self.assertEqual(self.redis.published[-1][1]["message_type"], "phonics_result")
 
         # A second take: attempt 2 replaces the first in the results.

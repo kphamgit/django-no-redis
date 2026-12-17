@@ -632,6 +632,16 @@ def phonics_submit(request):
         "recording_s3_key": s3_key,
         "score": _score_summary(request.data.get("result")),
     }
+    # The take with what was sent, next to the recording (<user>_attempt<n>.json), for the teacher to
+    # judge after Redis has dropped it (teacher app: Students Phonics Recordings → Live). A failed
+    # upload is only logged: the student's take still counts.
+    try:
+        record = {**take, "exercise": {k: exercise.get(k) for k in ("letters", "voices", "voice", "show_letters")}}
+        _s3().put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key[:-len(".wav")] + ".json",
+                         Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
+                         ContentType="application/json")
+    except Exception as e:
+        print("phonics: keeping the take's result failed for", user_name, e)
     settings.R_CONN.hset(_results_key(phonics_id), user_name, json.dumps(take))
     settings.R_CONN.expire(_results_key(phonics_id), EXERCISE_TTL_SECONDS)
     settings.R_CONN.publish("notifications", json.dumps({
@@ -732,30 +742,31 @@ def phonics_question_sounds(request):
 
 # Every checked take of a Phonics question is kept for the teacher to listen to and judge: the
 # recording (.wav) and the scoring (.json, same name) under <question id>/ here (dev/... locally).
-STUDENT_PHONIC_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/student_phonic_recordings/"
+STUDENT_PHONICS_QUESTION_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/student_phonics_question_recordings/"
 
 
-def _keep_question_take(user, question, recorded_bytes, target_sound, result, take):
-    """Uploads a checked take: <prefix><question id>/<YYYYMMDD-HHMMSS>-<username>-<passed|failed>-<id>
-    .wav and .json. The JSON has the student, the question, what PhonicsAnalyser said and the points
-    (without the one-time token). A failed upload is logged and doesn't stop the student getting
-    their result. Returns the .wav key, or "" if it wasn't kept."""
+def keep_question_take(prefix, user, question, recorded_bytes, take, **fields):
+    """Uploads a checked take of a quiz question for the teacher to review: <prefix><question id>/
+    <YYYYMMDD-HHMMSS>-<username>-<passed|failed>-<id>.wav and .json. The JSON has the student, the
+    question, the points (without the one-time token) and `fields` (what the scorer said). Used for
+    Phonics questions (here) and Shadowing / Speaking questions (shadowing_views). A failed upload
+    is logged and doesn't stop the student getting their result. Returns the .wav key, or ""."""
     now = timezone.now()
     safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", user.username) or "student"
-    base = (f"{STUDENT_PHONIC_RECORDINGS_PREFIX}{question.id}/{now:%Y%m%d-%H%M%S}-{safe_name}-"
+    base = (f"{prefix}{question.id}/{now:%Y%m%d-%H%M%S}-{safe_name}-"
             f"{'passed' if take['passed'] else 'failed'}-{uuid.uuid4().hex[:6]}")
     record = {
         "saved_at": now.isoformat(),
         "recording": f"{base}.wav",
         "student": {"id": user.id, "username": user.username},
         "question_id": question.id,
+        "format": question.format,
         "content": question.content,
-        "target_sound": target_sound,
         "scoring_options": question.scoring_options or {},
         "points": take["points"],
         "max_points": take["max_points"],
         "passed": take["passed"],
-        "result": result,
+        **fields,
     }
     try:
         s3 = _s3()
@@ -765,7 +776,7 @@ def _keep_question_take(user, question, recorded_bytes, target_sound, result, ta
                       Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
                       ContentType="application/json")
     except Exception as e:
-        print("phonics: keeping the question take failed for", user.username, e)
+        print("keeping the question take failed for", user.username, e)
         return ""
     return f"{base}.wav"
 
@@ -814,7 +825,8 @@ def phonics_assess_question(request):
                     "user_name": request.user.username}),
         ex=QUESTION_TAKE_TTL_SECONDS,
     )
-    _keep_question_take(request.user, question, recorded_bytes, form["target_sound"], result, take)
+    keep_question_take(STUDENT_PHONICS_QUESTION_RECORDINGS_PREFIX, request.user, question, recorded_bytes, take,
+                       target_sound=form["target_sound"], result=result)
     return JsonResponse({**result, "question_take": take})
 
 
@@ -883,11 +895,16 @@ def _expiry(s3_date, saved_at):
 
 @api_view(["GET"])
 def phonics_question_takes(request):
-    """Teachers only. The kept takes of Phonics questions, newest first (at most TAKES_LIST_LIMIT):
-    ?question_id= for one question. Returns {prefix, limit, takes: [{key (the take's name without
-    .wav/.json), audio_url (an hour), record (its .json), judgement (or null), expires: {take,
-    judgement (null without one)}: each {at, from_s3}, see _expiry}], expiry_days, questions: [{id,
-    content}] (every question with takes in the folder)}."""
+    """Teachers only. The kept takes of Phonics questions: see list_question_takes."""
+    return list_question_takes(request, STUDENT_PHONICS_QUESTION_RECORDINGS_PREFIX)
+
+
+def list_question_takes(request, prefix):
+    """Teachers only. The kept takes under `prefix` (see keep_question_take), newest first (at most
+    TAKES_LIST_LIMIT): ?question_id= for one question. Returns {prefix, limit, takes: [{key (the
+    take's name without .wav/.json), audio_url (an hour), record (its .json), judgement (or null),
+    expires: {take, judgement (null without one)}: each {at, from_s3}, see _expiry}], expiry_days,
+    questions: [{id, content}] (every question with takes in the folder)}."""
     from concurrent.futures import ThreadPoolExecutor
 
     if not request.user.is_staff:
@@ -900,15 +917,15 @@ def phonics_question_takes(request):
     try:
         paginator = s3.get_paginator("list_objects_v2")
         for page in paginator.paginate(Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-                                       Prefix=STUDENT_PHONIC_RECORDINGS_PREFIX):
+                                       Prefix=prefix):
             saved.update((o["Key"], o.get("LastModified")) for o in page.get("Contents", []))
     except Exception as e:
-        print("phonics: listing the takes failed:", e)
+        print("listing the question takes failed:", e)
         return JsonResponse({"error": "The takes couldn't be listed."}, status=502)
     keys = set(saved)
 
     def question_of(key):
-        return key[len(STUDENT_PHONIC_RECORDINGS_PREFIX):].split("/", 1)[0]
+        return key[len(prefix):].split("/", 1)[0]
 
     bases = [k[:-len(".json")] for k in keys
              if k.endswith(".json") and not k.endswith(_JUDGEMENT_SUFFIX) and f"{k[:-len('.json')]}.wav" in keys]
@@ -946,7 +963,7 @@ def phonics_question_takes(request):
     from .models import Question
     contents = dict(Question.objects.filter(id__in=[int(q) for q in questions]).values_list("id", "content"))
     return JsonResponse({
-        "prefix": STUDENT_PHONIC_RECORDINGS_PREFIX,
+        "prefix": prefix,
         "limit": TAKES_LIST_LIMIT,
         "expiry_days": TAKES_EXPIRY_DAYS,
         "takes": takes,
@@ -961,20 +978,159 @@ def phonics_judge_take(request):
     heard (what the teacher heard, optional)}], comment}. Returns the saved judgement."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
-    key = str(request.data.get("key") or "")
-    if not key.startswith(STUDENT_PHONIC_RECORDINGS_PREFIX) or ".." in key or key.endswith(".json"):
-        return JsonResponse({"error": "Unknown take."}, status=400)
-    words = request.data.get("words")
-    if not isinstance(words, list) or len(words) > _SEND_MAX_ITEMS:
-        return JsonResponse({"error": "words must be a list of at most %d." % _SEND_MAX_ITEMS}, status=400)
+    clean, error = _word_verdicts(request.data.get("words"), _SEND_MAX_ITEMS)
+    return error or save_judgement(request, STUDENT_PHONICS_QUESTION_RECORDINGS_PREFIX, {"words": clean})
+
+
+def _word_verdicts(words, most):
+    """(the per-item verdicts, cleaned, None), or (None, the error response): [{index, said_correctly
+    (true / false / null), heard (what the teacher heard)}], at most `most`."""
+    if not isinstance(words, list) or len(words) > most:
+        return None, JsonResponse({"error": "words must be a list of at most %d." % most}, status=400)
     clean = []
     for w in words:
         if not isinstance(w, dict) or not isinstance(w.get("index"), int):
-            return JsonResponse({"error": "Each word needs an index."}, status=400)
+            return None, JsonResponse({"error": "Each word needs an index."}, status=400)
         verdict = w.get("said_correctly")
         if verdict not in (True, False, None):
-            return JsonResponse({"error": "said_correctly must be true, false or null."}, status=400)
+            return None, JsonResponse({"error": "said_correctly must be true, false or null."}, status=400)
         clean.append({"index": w["index"], "said_correctly": verdict, "heard": str(w.get("heard") or "")[:100]})
+    return clean, None
+
+
+# Live takes (Send To Students): the teacher's review. A take is <user>_attempt<n>.wav under the
+# exercise's folder, with its result in <user>_attempt<n>.json since 2026-12-16 (older takes have
+# the recording only) and the teacher's verdict in .judgement.json.
+LIVE_TAKES_LIST_LIMIT = 300
+_LIVE_TAKE = re.compile(r"^(?P<phonics_id>[^/]+)/(?P<user>.+)_attempt(?P<attempt>\d+)\.wav$")
+
+
+@api_view(["GET"])
+def phonics_live_takes(request):
+    """Teachers only. The students' live takes, newest first (at most LIVE_TAKES_LIST_LIMIT).
+    Returns {prefix, limit, expiry_days, takes: [{key (without .wav), phonics_id, user_name, attempt,
+    saved_at, audio_url (an hour), record (the .json: the take and what was sent; null on older
+    takes), judgement | null, expires: {take, judgement | null}: each {at, from_s3}}]}."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    s3 = _s3()
+    objects = {}
+    try:
+        for page in s3.get_paginator("list_objects_v2").paginate(
+                Bucket=settings.AWS_STORAGE_BUCKET_NAME, Prefix=STUDENT_RECORDINGS_PREFIX):
+            objects.update((o["Key"], o) for o in page.get("Contents", []))
+    except Exception as e:
+        print("phonics: listing the live takes failed:", e)
+        return JsonResponse({"error": "The takes couldn't be listed."}, status=502)
+    wavs = sorted((o for k, o in objects.items() if _LIVE_TAKE.match(k[len(STUDENT_RECORDINGS_PREFIX):])),
+                  key=lambda o: o["LastModified"], reverse=True)[:LIVE_TAKES_LIST_LIMIT]
+    # Whether the expiry rule is on: S3 puts the deletion date on a file a rule covers.
+    rule_on = False
+    if wavs:
+        try:
+            rule_on = _s3_expiry(s3.head_object(
+                Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=wavs[0]["Key"]).get("Expiration")) is not None
+        except Exception as e:
+            print("phonics: can't check the expiry rule:", e)
+
+    def expiry_of(key):
+        obj = objects.get(key)
+        return {**_expiry(None, obj["LastModified"]), "from_s3": rule_on} if obj else None
+
+    def load(obj):
+        base = obj["Key"][:-len(".wav")]
+        m = _LIVE_TAKE.match(obj["Key"][len(STUDENT_RECORDINGS_PREFIX):])
+        record = _read_json(s3, f"{base}.json")[0] if f"{base}.json" in objects else None
+        judgement_key = base + _JUDGEMENT_SUFFIX
+        judgement = _read_json(s3, judgement_key)[0] if judgement_key in objects else None
+        return {
+            "key": base,
+            "phonics_id": m["phonics_id"],
+            "user_name": (record or {}).get("user_name") or m["user"],
+            "attempt": int(m["attempt"]),
+            "saved_at": obj["LastModified"].isoformat(),
+            "record": record,
+            "judgement": judgement,
+            "expires": {"take": expiry_of(obj["Key"]), "judgement": expiry_of(judgement_key) if judgement else None},
+        }
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        takes = list(pool.map(load, wavs))
+    presigner = _presigner()
+    for t in takes:
+        t["audio_url"] = presigner.generate_presigned_url(
+            "get_object", Params={"Bucket": settings.AWS_STORAGE_BUCKET_NAME, "Key": f"{t['key']}.wav"},
+            ExpiresIn=3600)
+    return JsonResponse({"prefix": STUDENT_RECORDINGS_PREFIX, "limit": LIVE_TAKES_LIST_LIMIT,
+                         "expiry_days": TAKES_EXPIRY_DAYS, "takes": takes})
+
+
+@api_view(["POST"])
+def phonics_judge_live_take(request):
+    """Teachers only. The teacher's verdict on a live take, sound by sound: JSON {key, words: [{index
+    (1-based, as the take's sounds), said_correctly, heard}], comment}. Only takes whose result was
+    kept (a .json) can be judged. Returns the saved verdict."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    clean, error = _word_verdicts(request.data.get("words"), 12)
+    return error or save_judgement(request, STUDENT_RECORDINGS_PREFIX, {"words": clean})
+
+
+DELETE_TAKES_MAX = 500  # takes deleted in one request
+
+
+def delete_takes(request, prefix):
+    """Teachers only. JSON {keys: [take key, ...]} (a take's path under `prefix` without extension, as the
+    lists give it): deletes each take's files: the recording (.wav) first, so that if S3 refuses it
+    nothing else of the take goes and it's listed in failed; then its result (.json) and the teacher's
+    verdict (.judgement.json), whose failures are only logged (S3's 30-day rule clears them). A take
+    already gone counts as deleted (S3 ignores a missing key). Returns {deleted: [keys], failed: [keys]}."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    keys = request.data.get("keys")
+    if (not isinstance(keys, list) or not keys or len(keys) > DELETE_TAKES_MAX
+            or not all(isinstance(k, str) and k.startswith(prefix) and len(k) > len(prefix) and ".." not in k
+                       and not k.endswith((".wav", ".json")) for k in keys)):
+        return JsonResponse({"error": f"keys must be a list of 1 to {DELETE_TAKES_MAX} takes."}, status=400)
+    s3, bucket = _s3(), settings.AWS_STORAGE_BUCKET_NAME
+    deleted, failed = [], []
+    for key in dict.fromkeys(keys):  # each once
+        try:
+            s3.delete_object(Bucket=bucket, Key=f"{key}.wav")
+        except Exception as e:
+            print("delete_takes: can't delete", key, e)
+            failed.append(key)
+            continue
+        for extra in (f"{key}.json", key + _JUDGEMENT_SUFFIX):
+            try:
+                s3.delete_object(Bucket=bucket, Key=extra)
+            except Exception as e:
+                print("delete_takes: can't delete", extra, e)
+        deleted.append(key)
+    return JsonResponse({"deleted": deleted, "failed": failed})
+
+
+@api_view(["POST"])
+def phonics_delete_question_takes(request):
+    """Teachers only: deletes kept takes of Phonics questions (see delete_takes)."""
+    return delete_takes(request, STUDENT_PHONICS_QUESTION_RECORDINGS_PREFIX)
+
+
+@api_view(["POST"])
+def phonics_delete_live_takes(request):
+    """Teachers only: deletes live Phonics takes (see delete_takes)."""
+    return delete_takes(request, STUDENT_RECORDINGS_PREFIX)
+
+
+def save_judgement(request, prefix, verdict):
+    """Saves the teacher's verdict (`verdict`: its checks, already validated) on the kept take
+    request.data["key"] under `prefix`, as <key>.judgement.json with who, when and the comment,
+    replacing an earlier one. Returns the saved judgement, or the error response."""
+    key = str(request.data.get("key") or "")
+    if not key.startswith(prefix) or ".." in key or key.endswith(".json"):
+        return JsonResponse({"error": "Unknown take."}, status=400)
     s3 = _s3()
     try:
         s3.head_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=f"{key}.json")
@@ -983,7 +1139,7 @@ def phonics_judge_take(request):
     judgement = {
         "judged_at": timezone.now().isoformat(),
         "judged_by": request.user.username,
-        "words": clean,
+        **verdict,
         "comment": str(request.data.get("comment") or "")[:_COMMENT_MAX],
     }
     try:
@@ -991,6 +1147,6 @@ def phonics_judge_take(request):
                       Body=json.dumps(judgement, ensure_ascii=False, indent=2).encode("utf-8"),
                       ContentType="application/json")
     except Exception as e:
-        print("phonics: saving the judgement failed:", e)
+        print("saving the judgement failed:", e)
         return JsonResponse({"error": "The judgement couldn't be saved."}, status=502)
     return JsonResponse(judgement)

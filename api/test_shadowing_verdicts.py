@@ -108,3 +108,89 @@ class ShadowingVerdictTests(TestCase):
         self.assertEqual(self.judge().status_code, 404)  # the recording is gone
         self.client.force_authenticate(User.objects.create_user("stu", password="x"))
         self.assertEqual(self.judge().status_code, 403)
+
+
+class FakeRedis(dict):
+    def set(self, key, value, ex=None):
+        self[key] = value
+
+
+class ShadowingQuestionTakeTests(TestCase):
+    """A Speaking question's checked takes are kept, listed and judged (Shadowing Quiz Questions
+    Recordings)."""
+
+    def setUp(self):
+        from django.test import override_settings
+        from api import phonics_views
+        from api.models import Category, Level, Question, Quiz, Unit
+
+        fake = override_settings(R_CONN=FakeRedis())
+        fake.enable()
+        self.addCleanup(fake.disable)
+        self.s3 = FakeS3()
+        presigner = MagicMock(generate_presigned_url=lambda op, Params, ExpiresIn: f"https://s3/{Params['Key']}")
+        evaluation = {
+            "summary": {"overall_score_pct": 80, "pronunciation_score_pct": 80, "heard_transcript": "MAKE IT"},
+            "word_stress_check": {"pitch_direction_score_pct": 72},
+            "stage4_pronunciation": {"recorded_links": [{"pair": "make_it", "is_linked": True}]},
+        }
+        for target, name, value in ((phonics_views, "_s3", MagicMock(return_value=self.s3)),
+                                    (phonics_views, "_presigner", MagicMock(return_value=presigner)),
+                                    (shadowing_views, "_evaluate", MagicMock(return_value=(evaluation, None)))):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.client = APIClient()
+        self.teacher = User.objects.create_user("t", password="x", is_staff=True)
+        self.student = User.objects.create_user("stu", password="x")
+        category = Category.objects.create(
+            name="c", category_number=1, level=Level.objects.create(name="l", level_number=1))
+        unit = Unit.objects.create(name="u", unit_number=1, category=category)
+        quiz = Quiz.objects.create(name="q", quiz_number=1, unit=unit)
+        self.question = Question.objects.create(quiz=quiz, question_number=1, format=14, content="Make it.",
+                                                answer_key="Make it.", scoring_options={"targeted_words": "make"})
+
+    def check_take(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.client.force_authenticate(self.student)
+        res = self.client.post("/api/shadowing/assess_question/", {
+            "question_id": self.question.id,
+            "recorded_file": SimpleUploadedFile("r.wav", b"RIFF", "audio/wav")}, format="multipart")
+        self.assertEqual(res.status_code, 200)
+        self.client.force_authenticate(self.teacher)
+        return res.json()["question_take"]
+
+    def test_kept_listed_and_judged(self):
+        take = self.check_take()
+        wav = [k for k in self.s3.objects if k.endswith(".wav")]
+        self.assertEqual(len(wav), 1)
+        self.assertTrue(wav[0].startswith(f"{shadowing_views.STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX}{self.question.id}/"))
+        record = json.loads(self.s3.objects[wav[0][:-4] + ".json"])
+        self.assertEqual((record["format"], record["melody_score_pct"], record["pct"], record["passed"]),
+                         (14, 72, take["pct"], take["passed"]))
+        self.assertEqual(record["words_link_assessment"], "make_it: linked")
+        self.assertNotIn("token", json.dumps(record))
+
+        listed = self.client.get("/api/shadowing/question_takes/").json()
+        self.assertEqual(len(listed["takes"]), 1)
+        key = listed["takes"][0]["key"]
+        self.assertEqual(listed["questions"], [{"id": self.question.id, "content": "Make it."}])
+
+        res = self.client.post("/api/shadowing/judge_question_take/", {
+            "key": key, "melody": False, "links": [{"pair": "make_it", "linked": True}], "comment": "flat"},
+            format="json")
+        self.assertEqual(res.status_code, 200)
+        judged = self.client.get("/api/shadowing/question_takes/").json()["takes"][0]["judgement"]
+        self.assertEqual((judged["melody"], judged["links"], judged["comment"]),
+                         (False, [{"pair": "make_it", "linked": True}], "flat"))
+
+    def test_judging_needs_a_teacher_and_good_input(self):
+        self.check_take()
+        key = self.client.get("/api/shadowing/question_takes/").json()["takes"][0]["key"]
+        for data in ({"key": key, "melody": "yes", "links": []}, {"key": "elsewhere/x", "melody": None, "links": []}):
+            self.assertEqual(self.client.post("/api/shadowing/judge_question_take/", data, format="json").status_code, 400)
+        self.client.force_authenticate(self.student)
+        self.assertEqual(self.client.get("/api/shadowing/question_takes/").status_code, 403)
+        self.assertEqual(self.client.post("/api/shadowing/judge_question_take/",
+                                          {"key": key, "melody": None, "links": []}, format="json").status_code, 403)
