@@ -58,6 +58,8 @@ _DRILL_ENDPOINTS = {
     "word_drill": "/api/v1/phonics/score-word-drill",
     "voiceless": "/api/v1/phonics/score-voiceless",
     "voiceless_repeat": "/api/v1/phonics/score-voiceless-repeat",
+    # A sent exercise with a target sound: scored as a Phonics quiz question (question_as_drill).
+    "question": "/api/v1/phonics/score-question",
 }
 _VALID_SINGLE_MODES = {"auto", "letter", "word", "letter_name"}
 _VALID_PRONOUNCE_MODES = _VALID_SINGLE_MODES | {"voiceless", "viet"}
@@ -110,6 +112,9 @@ def phonics_attempt(request):
       - mode (str, optional): for drill_type="single": "auto" (default), "letter", "word", "letter_name"
       - expected_count (int, optional): for repeat drills, expected number of attempts
       - guard_against (str, optional): comma-separated letter(s)/digraph(s) to strictly guard against (e.g. "b" for "p")
+      - target_sound (str, required for drill_type="question"): the IPA consonant that decides, as
+        the exercise was sent with (see phonics_send). The reply is PhonicsAnalyser's question
+        result with the drills' fields added (question_as_drill).
     """
     drill_type = (request.data.get("drill_type") or "single").strip().lower()
     endpoint = _DRILL_ENDPOINTS.get(drill_type)
@@ -144,6 +149,11 @@ def phonics_attempt(request):
                 status=400,
             )
         form_data["mode"] = mode
+    elif drill_type == "question":
+        target_sound = str(request.data.get("target_sound") or "").strip()
+        if not target_sound:
+            return JsonResponse({"error": "target_sound is required."}, status=400)
+        form_data["target_sound"] = target_sound
     elif drill_type in ("repeat", "word_drill", "voiceless_repeat"):
         raw_count = request.data.get("expected_count")
         if raw_count is not None and str(raw_count).strip() != "":
@@ -185,8 +195,47 @@ def phonics_attempt(request):
         return JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
 
     if isinstance(result, dict):
+        if drill_type == "question":
+            result = question_as_drill(result)
         result.setdefault("drill_type", drill_type)
     return JsonResponse(result)
+
+
+def question_as_drill(result):
+    """A question result (PhonicsAnalyser's score-question: pass/fail per word) with the fields of
+    the drills' replies added, so the Phonics tab, the students' view, _score_summary and the
+    teacher app show it as they show a drill: overall_score (the share of the counted words that
+    passed), grade, and one occurrence per item, with `counts` (False: a letter, or a word without
+    the target sound: practice) and `passed`."""
+    items = [it for it in (result.get("items") or []) if isinstance(it, dict)]
+    counted = [it for it in items if it.get("counts")]
+    passed = sum(bool(it.get("passed")) for it in counted)
+
+    def grade(it):
+        return ("Practice" if not it.get("counts") else "Missing" if it.get("missing")
+                else "Passed" if it.get("passed") else "Failed")
+
+    return {
+        **result,
+        "overall_score": round(100.0 * passed / len(counted), 1) if counted else 0.0,
+        "grade": "Passed" if counted and passed == len(counted) else "Try Again",
+        "occurrences": [
+            {
+                "index": it.get("index"),
+                "target": it.get("target"),
+                "score": it.get("score") or 0.0,
+                "grade": grade(it),
+                "missing": bool(it.get("missing")),
+                "counts": bool(it.get("counts")),
+                "passed": bool(it.get("passed")),
+                "heard_phonemes": it.get("heard_phonemes") or [],
+                "start_ms": it.get("start_ms") or 0,
+                "end_ms": it.get("end_ms") or 0,
+                "feedback": [it["tip"]] if it.get("tip") else [],
+            }
+            for it in items
+        ],
+    }
 
 
 @api_view(["GET"])
@@ -396,8 +445,9 @@ def _s3():
     return shadowing_s3()
 
 
-# How the sent sounds are voiced (the teacher's choice in the Phonics tab).
-_SEND_VOICES = {"voiceless", "voiced_english", "voiced_vietnamese"}
+# How the sent sounds are voiced (the teacher's dropdown choice in the Phonics tab).
+# Individual items can still be made voiceless with a trailing "-" (e.g. "s-, s-, miss").
+_SEND_VOICES = {"voiced_english", "voiced_vietnamese"}
 # At most this many letters and words in a live send or a Phonics question: fewer pauses to find
 # in one recording, so fewer items scored against the wrong stretch (PhonicsAnalyser allows 12).
 _SEND_MAX_ITEMS = 3
@@ -449,10 +499,10 @@ def _send_item_error(item: str, voice: str) -> str | None:
     if voice == "voiceless" and item not in _VOICELESS_SOUNDS:
         return (
             f'"{item}" can\'t be voiceless: only {", ".join(sorted(_VOICELESS_SOUNDS))} are. '
-            f"Words only work with English letters & words."
+            f"Words only work with Standard (letters & words)."
         )
     if voice == "voiced_vietnamese" and not _is_letter_or_digraph(item):
-        return f'"{item}" can\'t be sent as Vietnamese: words only work with English letters & words.'
+        return f'"{item}" can\'t be sent as Vietnamese: words only work with Standard (letters & words).'
     return None
 
 
@@ -498,20 +548,24 @@ def phonics_send(request):
       - letters (str, required): items separated by commas or spaces, e.g. "z, z, is". An item
         ending in "-" is voiceless whatever `voice` says: "s-, s-, miss". Custom sounds from
         PhonicsAnalyser's words folder (e.g. "sờ-v") are items too, with English voicing.
-      - voice (str, optional): the voicing of the other items: "voiceless" (default),
-        "voiced_english" or "voiced_vietnamese"
+      - voice (str, optional): the default voicing of items without a trailing "-":
+        "voiced_english" (default) or "voiced_vietnamese"
       - show_letters ("true"/"false", optional): show the letters/words to the students under the
         Play button (default: hidden, a listening exercise)
       - video_url (str, optional): a YouTube link (e.g. an unlisted coaching video); the students
         get its video ID and watch it in the app's YouTube player
+      - target_sound (str, optional): an IPA consonant of the words ("z" in "ease, ease, easy"), for
+        Standard (letters & words) only. The students' takes are then scored as a Phonics quiz
+        question: only the words with the sound count, and only it decides (drill "question" of
+        phonics_attempt). Refused (400) when none of the words has it.
 
     Publishes a "phonics_prompt" message (the ws-server broadcasts it). Returns
-    {phonics_id, letters, voices, voice, show_letters, video_id}: the items without the marker
-    (lower case), each item's voicing, the dropdown's, whether the students see the items, and the
-    YouTube video ID (None without a video)."""
+    {phonics_id, letters, voices, voice, show_letters, video_id, target_sound}: the items without
+    the marker (lower case), each item's voicing, the dropdown's, whether the students see the
+    items, the YouTube video ID (None without a video) and the target sound (None without one)."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
-    voice = str(request.data.get("voice") or "voiceless").strip().lower()
+    voice = str(request.data.get("voice") or "voiced_english").strip().lower()
     if voice not in _SEND_VOICES:
         return JsonResponse(
             {"error": f"Invalid voice {voice!r}. Expected one of: {', '.join(sorted(_SEND_VOICES))}."},
@@ -530,6 +584,12 @@ def phonics_send(request):
     letters = [item for item, _ in items]
     voices = [item_voice for _, item_voice in items]
 
+    target_sound = str(request.data.get("target_sound") or "").strip() or None
+    if target_sound:
+        error = _send_target_sound_error(request.data.get("letters"), voice, target_sound)
+        if error:
+            return error
+
     phonics_id = uuid.uuid4().hex[:12]
     show_letters = str(request.data.get("show_letters") or "").strip().lower() in ("1", "true", "yes", "on")
     video_url = str(request.data.get("video_url") or "").strip()
@@ -543,7 +603,7 @@ def phonics_send(request):
             )
     content = {
         "phonics_id": phonics_id, "letters": letters, "voices": voices, "voice": voice, "show_letters": show_letters,
-        "video_id": video_id,
+        "video_id": video_id, "target_sound": target_sound,
     }
     # Kept so the students can hand in takes and the teacher's panel can show them after a reload.
     exercise = {**content, "sent_at": timezone.now().isoformat()}
@@ -555,6 +615,24 @@ def phonics_send(request):
         "content": content,
     }))
     return JsonResponse(content)
+
+
+def _send_target_sound_error(letters, voice, target_sound):
+    """Why a send can't have this target sound (a 400 response), or None: the items are scored as a
+    quiz question, so as there, English voicing, at least one word, and a word with the sound."""
+    if voice != "voiced_english":
+        return JsonResponse({"error": "A target sound needs “Standard (letters & words)”."}, status=400)
+    try:
+        target = question_target(letters)
+    except ValueError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    body, error = _analyser("GET", "/api/v1/phonics/question-sounds", params={"target": target})
+    if error:
+        return error
+    consonants = {str(s.get("ipa")) for s in body.get("sounds") or [] if isinstance(s, dict) and not s.get("vowel")}
+    if target_sound not in consonants:
+        return JsonResponse({"error": f"None of the words has the sound /{target_sound}/."}, status=400)
+    return None
 
 
 def _number(value):
@@ -586,10 +664,15 @@ def _score_summary(raw):
                 "score": _number(o.get("score")),
                 "grade": str(o.get("grade") or "")[:40],
                 "missing": bool(o.get("missing")),
+                # With a target sound (a question result, or an IPA take): whether the item counts
+                # (False: practice), and the question's own pass/fail. Missing for the drills.
+                **({"counts": bool(o["counts"])} if isinstance(o.get("counts"), bool) else {}),
+                **({"passed": bool(o["passed"])} if isinstance(o.get("passed"), bool) else {}),
             }
             for o in occurrences[:12]
             if isinstance(o, dict)
         ],
+        **({"target_sound": str(result["target_sound"])[:8]} if result.get("target_sound") else {}),
     }
 
 
@@ -636,7 +719,8 @@ def phonics_submit(request):
     # judge after Redis has dropped it (teacher app: Students Phonics Recordings → Live). A failed
     # upload is only logged: the student's take still counts.
     try:
-        record = {**take, "exercise": {k: exercise.get(k) for k in ("letters", "voices", "voice", "show_letters")}}
+        record = {**take, "exercise": {k: exercise.get(k)
+                                       for k in ("letters", "voices", "voice", "show_letters", "target_sound")}}
         _s3().put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key[:-len(".wav")] + ".json",
                          Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
                          ContentType="application/json")

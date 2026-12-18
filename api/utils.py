@@ -359,6 +359,10 @@ def check_answer(format, user_answer, answer_key):
 
     elif format == 13:  #writing
         results = check_writing(user_answer, answer_key, options=[])
+
+    elif format == 16:  #IPA cloze: answers typed in IPA, "|"-joined (api/ipa_cloze.py)
+        from api.ipa_cloze import check_ipa_cloze
+        results = check_ipa_cloze(user_answer, answer_key)
         
     return results
         

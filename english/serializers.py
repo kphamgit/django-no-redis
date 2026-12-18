@@ -54,6 +54,17 @@ class QuestionSerializer(serializers.ModelSerializer):
                     and (old.scoring_options or {}).get("target_sound")):
                 raise serializers.ValidationError({"error": "This question has a target sound: "
                                                    "change its content with the Edit button."})
+        # An IPA Cloze (16): the answer key is always made from the content's brackets, whoever saves it.
+        from api import ipa_cloze
+        if format == ipa_cloze.IPA_CLOZE_FORMAT and ({"content", "answer_key", "format"} & attrs.keys() or self.instance is None):
+            content = attrs.get("content", getattr(self.instance, "content", ""))
+            problem = ipa_cloze.content_problem(content)
+            if problem:
+                raise serializers.ValidationError({"error": problem})
+            attrs["answer_key"] = ipa_cloze.answer_key(content)
+        if format == ipa_cloze.IPA_CLOZE_FORMAT and "scoring_options" in attrs:
+            # The symbol buttons students see: only symbols the list lets them type as is.
+            attrs["scoring_options"] = ipa_cloze.clean_options(attrs["scoring_options"])
         return attrs
 
 class UnitSerializer(serializers.ModelSerializer):

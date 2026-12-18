@@ -38,6 +38,10 @@ from .phonics_views import (
 
 IPA_LATEST_KEY = "ipa:latest"
 STUDENT_IPA_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/student_ipa_recordings/"
+# The teacher's own takes from "Test it myself", saved for regression tests (manage.py
+# ipa_regression): <prefix><YYYYMMDD-HHMMSS>-<id>.wav and .json. No lifecycle rule: they're kept.
+TEACHER_IPA_TESTS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/teacher_ipa_tests/"
+_TEST_NOTE_MAX = 2000
 
 _IPA_PRONOUNCE_CACHE_MAX = 128
 _IPA_PRONOUNCE_CACHE: OrderedDict[str, tuple[bytes, str, str, str]] = OrderedDict()
@@ -116,7 +120,8 @@ def ipa_pronounce(request):
     if not target:
         return JsonResponse({"error": "target query parameter is required."}, status=400)
     refresh = (request.query_params.get("refresh") or "").strip().lower() in ("1", "true", "yes")
-    cache_key = target.lower()
+    # Case matters: aliases can differ only by case ("th" -> θ, "TH" -> ð).
+    cache_key = target
 
     cached = None
     if not refresh:
@@ -170,7 +175,8 @@ def ipa_pronounce(request):
 
 @api_view(["POST"])
 def ipa_attempt(request):
-    """Score a student or teacher IPA recording via VoiceAnalyzer's `/api/v1/phonics/ipa/score`."""
+    """Score a student or teacher IPA recording via VoiceAnalyzer's `/api/v1/phonics/ipa/score`.
+    Optional target_sound: only that sound of the items is judged (see ipa_send)."""
     target = unicodedata.normalize("NFC", (request.data.get("target") or "").strip())
     if not target:
         return JsonResponse({"error": "target is required."}, status=400)
@@ -192,6 +198,9 @@ def ipa_attempt(request):
         except (TypeError, ValueError):
             return JsonResponse({"error": "expected_count must be a positive integer."}, status=400)
         form_data["expected_count"] = str(count_int)
+    target_sound = unicodedata.normalize("NFC", str(request.data.get("target_sound") or "").strip())
+    if target_sound:
+        form_data["target_sound"] = target_sound
 
     filename = getattr(audio_file, "name", None) or "recording.wav"
     content_type = getattr(audio_file, "content_type", None) or "application/octet-stream"
@@ -222,7 +231,11 @@ def ipa_attempt(request):
 
 @api_view(["POST"])
 def ipa_send(request):
-    """Teacher only. Validate and broadcast an IPA Training prompt (`ipa_prompt`) to students."""
+    """Teacher only. Validate and broadcast an IPA Training prompt (`ipa_prompt`) to students.
+    Optional target_sound: one sound of the items (a vowel or a consonant, as the preview spells it,
+    e.g. "iː" in "shɪp, sheep"). The students' takes are then judged on that sound only, and items
+    without it are practice (PhonicsAnalyser's ipa_scorer.focus_on_target_sound). Refused (400)
+    when none of the items has it."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
     raw_target = unicodedata.normalize("NFC", str(request.data.get("target") or "").strip())
@@ -259,6 +272,15 @@ def ipa_send(request):
     items = [str(it.get("display_text") or "").strip() for it in parsed_items if it.get("display_text")]
     canonical_items = [str(it.get("canonical_ipa") or "") for it in parsed_items]
 
+    target_sound = unicodedata.normalize("NFC", str(request.data.get("target_sound") or "").strip()) or None
+    if target_sound:
+        word_items = [it for it in parsed_items if len(it.get("phonemes") or []) > 1]
+        checked_items = word_items if word_items else parsed_items
+        sounds = {str(ph) for it in checked_items for ph in (it.get("phonemes") or [])}
+        if target_sound not in sounds:
+            label = "words" if word_items else "items"
+            return JsonResponse({"error": f"None of the {label} has the sound /{target_sound}/."}, status=400)
+
     show_ipa = str(request.data.get("show_ipa") or "true").strip().lower() in ("1", "true", "yes", "on")
     video_url = str(request.data.get("video_url") or "").strip()
     video_id = None
@@ -278,6 +300,7 @@ def ipa_send(request):
         "canonical_items": canonical_items,
         "show_ipa": show_ipa,
         "video_id": video_id,
+        "target_sound": target_sound,
     }
     exercise = {**content, "sent_at": timezone.now().isoformat()}
     settings.R_CONN.set(_ipa_exercise_key(ipa_id), json.dumps(exercise), ex=EXERCISE_TTL_SECONDS)
@@ -372,3 +395,98 @@ def ipa_recording(request):
     resp = HttpResponse(obj["Body"].read(), content_type="audio/wav")
     resp["Cache-Control"] = "no-store"
     return resp
+
+
+def _expected_items(raw):
+    """The teacher's "what I actually said" per item: [{index, said_correctly: true|false}], or
+    raises ValueError. Items left unanswered aren't kept."""
+    items = json.loads(raw) if raw else []
+    if not isinstance(items, list) or len(items) > 50:
+        raise ValueError("expected must be a list.")
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it.get("index"), int):
+            raise ValueError("Each expected item needs an index.")
+        if isinstance(it.get("said_correctly"), bool):
+            out.append({"index": it["index"], "said_correctly": it["said_correctly"]})
+    return out
+
+
+@api_view(["POST"])
+def ipa_save_test(request):
+    """Teacher only. Keeps a take from the IPA tab's "Test it myself" for regression tests: the
+    recording and what the app said, so `manage.py ipa_regression` can score it again later and
+    show what changed. Multipart:
+      - recorded_file (the WAV, as scored), target, target_sound (optional, as scored)
+      - result: the app's reply (JSON, from /api/ipa/attempt/)
+      - expected (optional, JSON): [{index, said_correctly}]: how the teacher said each item (right,
+        or wrong on purpose), so a run can tell whether the app gets it right
+      - note (optional): what the test is for ("a heavy sờ on purpose")
+    Saves <TEACHER_IPA_TESTS_PREFIX><YYYYMMDD-HHMMSS>-<id>.wav and .json. Returns {key, saved_at,
+    bucket, recording, record, expected_count}: where it went, for the teacher to see."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    recorded = request.FILES.get("recorded_file")
+    if recorded is None or recorded.size == 0:
+        return JsonResponse({"error": "The recording is required."}, status=400)
+    if recorded.size > _MAX_RECORDING_BYTES:
+        return JsonResponse({"error": "The recording is too long."}, status=400)
+    target = unicodedata.normalize("NFC", str(request.data.get("target") or "").strip())
+    if not target:
+        return JsonResponse({"error": "target is required."}, status=400)
+    target_sound = unicodedata.normalize("NFC", str(request.data.get("target_sound") or "").strip()) or None
+    try:
+        result = json.loads(request.data.get("result") or "")
+        expected = _expected_items(request.data.get("expected"))
+    except ValueError as e:
+        return JsonResponse({"error": f"Can't read what was sent: {e}"}, status=400)
+    if not isinstance(result, dict) or not isinstance(result.get("occurrences"), list):
+        return JsonResponse({"error": "result must be the app's reply."}, status=400)
+    note = str(request.data.get("note") or "").strip()[:_TEST_NOTE_MAX]
+
+    now = timezone.now()
+    base = f"{TEACHER_IPA_TESTS_PREFIX}{now:%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    record = {
+        "saved_at": now.isoformat(),
+        "saved_by": request.user.username,
+        "recording": f"{base}.wav",
+        "target": target,
+        "target_sound": target_sound,
+        "expected": expected,
+        "note": note,
+        "result": result,
+    }
+    try:
+        s3 = _s3()
+        s3.put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=f"{base}.wav",
+                      Body=recorded.read(), ContentType="audio/wav")
+        s3.put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=f"{base}.json",
+                      Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
+                      ContentType="application/json")
+    except Exception as e:
+        print("ipa: saving the test failed:", e)
+        return JsonResponse({"error": "Saving the test to S3 failed. Please try again."}, status=502)
+    return JsonResponse({
+        "key": base,
+        "saved_at": record["saved_at"],
+        "bucket": settings.AWS_STORAGE_BUCKET_NAME,
+        "recording": f"{base}.wav",
+        "record": f"{base}.json",
+        "expected_count": len(expected),
+    })
+
+
+@api_view(["GET"])
+def ipa_cloze_preview(request):
+    """For the teacher's New / Edit Question form, IPA Cloze (format 16): ?content=... ->
+    {problem, answer_key, blanks: [{shorthand, ipa: [...]}], aliases, consonants} (api/ipa_cloze.py)."""
+    from api import ipa_cloze
+    return JsonResponse(ipa_cloze.preview(str(request.query_params.get("content") or "")))
+
+
+@api_view(["GET"])
+def ipa_cloze_symbols(request):
+    """IPA Cloze (format 16): {buttons, ipa}: what can be a button above the blanks (IPA symbols typed
+    as is and multi-letter shorthand, api/ipa_cloze.symbol_buttons) and the IPA each stands for."""
+    from api import ipa_cloze
+    return JsonResponse(ipa_cloze.buttons_with_ipa())

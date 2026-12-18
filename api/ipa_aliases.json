@@ -1,0 +1,12 @@
+{
+  "_comment": "IPA Cloze (format 16) shorthand: what teachers write in the brackets and students type, mapped to IPA (api/ipa_cloze.py). Longest key first; case matters. Consonant letters (b d f g h j k l m n p r s t v w z) stand for themselves, so they need no entry; vowel sounds come only from here. Values: an IPA string (\"iː\"). An entry mapping an IPA symbol to itself (\"ɪ\": \"ɪ\") lets it be typed as is. Those entries and the multi-letter ones (ee, sh, ay…) can be buttons: the teacher ticks which ones each question's students see.",
+  "ee": "iː",
+  "ay": "eɪ",
+  "ng": "ŋ",
+  "sh": "ʃ",
+  "a": "æ",
+  "o": "ɑː",
+  "ɪ": "ɪ",
+  "ei": "eɪ",
+  "ai": "aɪ"
+}

@@ -83,11 +83,16 @@ def phonics_question_checks(result):
 
 
 def live_phonics_checks(score):
-    """{index (1-based): (right, detail)} from a live take's score summary (see _score_summary)."""
+    """{index (1-based): (right, detail)} from a live take's score summary (see _score_summary). With
+    a target sound (the take was scored as a question) the question's pass/fail decides, and the
+    practice items (counts False) aren't checked."""
     out = {}
     for i, s in enumerate((score or {}).get("sounds") or [], start=1):
+        if s.get("counts") is False:
+            continue
         n = s.get("score")
-        right = not s.get("missing") and n is not None and n >= PHONICS_RIGHT_SCORE
+        right = (not s.get("missing") and n is not None
+                 and (s["passed"] if isinstance(s.get("passed"), bool) else n >= PHONICS_RIGHT_SCORE))
         out[i] = (right, "not heard" if s.get("missing") or n is None else f"{round(n)} ({s.get('grade')})")
     return out
 
@@ -145,6 +150,9 @@ def live_phonics_request(exercise):
     """(drill type, form) as the student app's scorePhonicsTake sends a live take."""
     letters = exercise.get("letters") or []
     voices = [(exercise.get("voices") or [None] * len(letters))[i] or exercise.get("voice") for i in range(len(letters))]
+    if exercise.get("target_sound"):
+        target = ", ".join(f"{l}{pv.VOICELESS_MARKER}" if v == "voiceless" else l for l, v in zip(letters, voices))
+        return "question", {"target": target, "target_sound": exercise["target_sound"]}
     all_voiceless = all(v == "voiceless" for v in voices)
     has_voiceless = any(v == "voiceless" for v in voices)
     several = len(letters) > 1
@@ -168,6 +176,8 @@ def rescore_live_phonics(record, audio):
                                  files={"audio": ("recording.wav", audio, "audio/wav")})
     if error:
         raise RuntimeError(_error_text(error))
+    if drill == "question":
+        result = pv.question_as_drill(result)
     return live_phonics_checks(pv._score_summary(json.dumps(result)))
 
 

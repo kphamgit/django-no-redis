@@ -102,12 +102,15 @@ urlpatterns = [
     # Isolated IPA Training pipeline (/api/v1/phonics/ipa/*)
     path("ipa/config/", ipa_views.ipa_config, name="ipa-config"),
     path("ipa/preview/", ipa_views.ipa_preview, name="ipa-preview"),
+    path("ipa_cloze/preview/", ipa_views.ipa_cloze_preview, name="ipa-cloze-preview"),
+    path("ipa_cloze/symbols/", ipa_views.ipa_cloze_symbols, name="ipa-cloze-symbols"),
     path("ipa/pronounce/", ipa_views.ipa_pronounce, name="ipa-pronounce"),
     path("ipa/attempt/", ipa_views.ipa_attempt, name="ipa-attempt"),
     path("ipa/send/", ipa_views.ipa_send, name="ipa-send"),
     path("ipa/submit/", ipa_views.ipa_submit, name="ipa-submit"),
     path("ipa/results/", ipa_views.ipa_results, name="ipa-results"),
     path("ipa/recording/", ipa_views.ipa_recording, name="ipa-recording"),
+    path("ipa/save_test/", ipa_views.ipa_save_test, name="ipa-save-test"),
   
     #Microsoft Azure Text-to-Speech
     path("create-azure-audio/", views.create_azure_audio, name="create-azure-audio"),
