@@ -1,4 +1,4 @@
-"""Checks the app's scoring against the teacher's verdicts (teacher app: Utils → Students Phonics
+"""Checks the app's scoring against the teacher's verdicts (teacher app: Utils → Students Phonics/IPA
 Recordings and Students Shadowing Recordings).
 
 1. Collect: copies every judged take from S3 (the recording, the app's result, the teacher's verdict
@@ -29,6 +29,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.management.base import BaseCommand
 
+from api import ipa_views as iv
 from api import phonics_views as pv
 from api import shadowing_views as sv
 
@@ -47,6 +48,7 @@ SOURCES = {
     "live_phonics": ("Live Phonics", _relative(pv.STUDENT_RECORDINGS_PREFIX)),
     "shadowing_questions": ("Shadowing quiz questions", _relative(sv.STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX)),
     "live_shadowing": ("Live Shadowing", _relative(sv.STUDENT_RECORDINGS_PREFIX)),
+    "live_ipa": ("Live IPA", _relative(iv.STUDENT_IPA_RECORDINGS_PREFIX)),
 }
 PHONICS_RIGHT_SCORE = 70  # a live Phonics sound counts as said right from 70 (Good), as on the review page
 
@@ -178,6 +180,21 @@ def rescore_live_phonics(record, audio):
         raise RuntimeError(_error_text(error))
     if drill == "question":
         result = pv.question_as_drill(result)
+    return live_phonics_checks(pv._score_summary(json.dumps(result)))
+
+
+def rescore_live_ipa(record, audio):
+    """As the student app scores a live IPA take: the items sent, joined, and the target sound."""
+    exercise = record.get("exercise") or {}
+    if not exercise.get("items"):
+        raise RuntimeError("what was sent wasn't kept")
+    form = {"target": ", ".join(exercise["items"])}
+    if exercise.get("target_sound"):
+        form["target_sound"] = exercise["target_sound"]
+    result, error = pv._analyser("POST", "/api/v1/phonics/ipa/score", data=form,
+                                 files={"audio": ("recording.wav", audio, "audio/wav")})
+    if error:
+        raise RuntimeError(_error_text(error))
     return live_phonics_checks(pv._score_summary(json.dumps(result)))
 
 
@@ -358,7 +375,7 @@ class Command(BaseCommand):
     def take_checks(self, name, record, verdict):
         """(the app's checks then, the teacher's, who, a function that rescores the recording).
         Checks are keyed by what's checked: '#2 "is"' for a Phonics item, "melody" or "link make_it"."""
-        if name in ("phonics_questions", "live_phonics"):
+        if name in ("phonics_questions", "live_phonics", "live_ipa"):
             if name == "phonics_questions":
                 items = {it.get("index"): it.get("target") for it in (record.get("result") or {}).get("items") or []}
                 app = phonics_question_checks(record.get("result"))
@@ -369,7 +386,8 @@ class Command(BaseCommand):
                 items = {i: s.get("target") for i, s in enumerate(sounds, start=1)}
                 app = live_phonics_checks(record.get("score"))
                 who = record.get("user_name", "?")
-                rescorer = lambda audio: rescore_live_phonics(record, audio)  # noqa: E731
+                rescore_live = rescore_live_ipa if name == "live_ipa" else rescore_live_phonics
+                rescorer = lambda audio: rescore_live(record, audio)  # noqa: E731
 
             def key(i):
                 return f'#{i} "{(items.get(i) or "").lower()}"'

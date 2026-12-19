@@ -146,6 +146,31 @@ class CheckVerdictsTests(TestCase):
         self.assertIn("Disagreements (as rescored now): 0", out)
         self.assertIn("4 checks now agree that didn't, 0 no longer agree", out)
 
+    def test_live_ipa(self):
+        # "ʃɪp, ʃiːp" with target sound iː: ʃɪp is practice, ʃiːp failed; the teacher says it was right.
+        take = f"{ROOT}audios/student_ipa_recordings/ipa1/minh_attempt1"
+        self.s3.put_object(Bucket="b", Key=take + ".wav", Body=b"wav-ipa")
+        put_json(self.s3, take + ".json", {
+            "user_name": "minh", "exercise": {"items": ["ʃɪp", "ʃiːp"], "target_sound": "iː"},
+            "score": {"overall_score": 40, "grade": "Try Again", "sounds": [
+                {"target": "ʃɪp", "score": 90, "grade": "Excellent", "missing": False, "counts": False},
+                {"target": "ʃiːp", "score": 40, "grade": "Try Again", "missing": False, "counts": True, "passed": False}]}})
+        put_json(self.s3, take + ".judgement.json", {"words": [
+            {"index": 2, "said_correctly": True, "heard": ""}], "comment": ""})
+        calls = []
+
+        def analyser(method, path, data=None, files=None):
+            calls.append((path, data))
+            return {"overall_score": 85, "occurrences": [
+                {"target": "ʃɪp", "score": 90, "counts": False},
+                {"target": "ʃiːp", "score": 85, "counts": True, "passed": True}]}, None
+
+        with patch.object(phonics_views, "_analyser", side_effect=analyser):
+            out = self.run_command("--source", "live_ipa", "--rescore")
+        self.assertEqual(calls, [("/api/v1/phonics/ipa/score", {"target": "ʃɪp, ʃiːp", "target_sound": "iː"})])
+        self.assertRegex(out, r"Live IPA\s+1\s+1\s+0 of 1 \(0%\)\s+1 of 1 \(100%\)")
+        self.assertIn("1 checks now agree that didn't, 0 no longer agree", out)
+
     def test_live_phonics_request_matches_the_student_app(self):
         req = cv.live_phonics_request
         self.assertEqual(req({"letters": ["ease", "easy"], "voice": "voiced_english"}),

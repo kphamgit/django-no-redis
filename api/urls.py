@@ -114,6 +114,7 @@ urlpatterns = [
     path("ipa/results/", ipa_views.ipa_results, name="ipa-results"),
     path("ipa/recording/", ipa_views.ipa_recording, name="ipa-recording"),
     path("ipa/live_takes/", ipa_views.ipa_live_takes, name="ipa-live-takes"),
+    path("ipa/judge_live_take/", ipa_views.ipa_judge_live_take, name="ipa-judge-live-take"),
     path("ipa/delete_live_takes/", ipa_views.ipa_delete_live_takes, name="ipa-delete-live-takes"),
     path("ipa/save_test/", ipa_views.ipa_save_test, name="ipa-save-test"),
   

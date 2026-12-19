@@ -34,8 +34,10 @@ from .phonics_views import (
     _score_summary,
     _upstream_error_status,
     _youtube_video_id,
+    _word_verdicts,
     delete_takes,
     list_live_takes,
+    save_judgement,
 )
 
 IPA_LATEST_KEY = "ipa:latest"
@@ -414,6 +416,18 @@ def ipa_live_takes(request):
     """Teachers only. The students' live IPA takes (teacher app: Students Phonics Recordings → Live
     IPA Recordings): see phonics_views.list_live_takes."""
     return list_live_takes(request, STUDENT_IPA_RECORDINGS_PREFIX)
+
+
+@api_view(["POST"])
+def ipa_judge_live_take(request):
+    """Teachers only. The teacher's verdict on a live IPA take, item by item, as for live Phonics
+    (phonics_views.phonics_judge_live_take): JSON {key, words: [{index (1-based, as the take's
+    sounds), said_correctly, heard}], comment}, saved as <take>.judgement.json. Only takes whose
+    result was kept (a .json, since 2026-12-19) can be judged."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    clean, error = _word_verdicts(request.data.get("words"), 12)
+    return error or save_judgement(request, STUDENT_IPA_RECORDINGS_PREFIX, {"words": clean})
 
 
 @api_view(["POST"])

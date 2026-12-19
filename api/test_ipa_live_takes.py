@@ -51,7 +51,22 @@ class IpaLiveTakesTests(TestCase):
         other = f"{phonics_views.STUDENT_RECORDINGS_PREFIX}abc/lan_attempt1"
         self.assertEqual(self.client.post("/api/ipa/delete_live_takes/", {"keys": [other]}, format="json").status_code, 400)
 
+    def test_judge(self):
+        res = self.client.post("/api/ipa/judge_live_take/", {
+            "key": self.key, "words": [{"index": 1, "said_correctly": True}, {"index": 2, "said_correctly": False, "heard": "ʃɪp"}],
+            "comment": "short vowel"}, format="json")
+        self.assertEqual(res.status_code, 200)
+        judged = {t["attempt"]: t for t in self.client.get("/api/ipa/live_takes/").json()["takes"]}[2]
+        self.assertEqual([w["said_correctly"] for w in judged["judgement"]["words"]], [True, False])
+        self.assertEqual(judged["judgement"]["comment"], "short vowel")
+        # An older take (no result kept) can't be judged; other folders are refused.
+        self.assertEqual(self.client.post("/api/ipa/judge_live_take/", {
+            "key": self.key.replace("attempt2", "attempt1"), "words": []}, format="json").status_code, 404)
+        other = f"{phonics_views.STUDENT_RECORDINGS_PREFIX}abc/lan_attempt1"
+        self.assertEqual(self.client.post("/api/ipa/judge_live_take/", {"key": other, "words": []}, format="json").status_code, 400)
+
     def test_teachers_only(self):
         self.client.force_authenticate(User.objects.create_user("stu", password="x"))
         self.assertEqual(self.client.get("/api/ipa/live_takes/").status_code, 403)
         self.assertEqual(self.client.post("/api/ipa/delete_live_takes/", {"keys": [self.key]}, format="json").status_code, 403)
+        self.assertEqual(self.client.post("/api/ipa/judge_live_take/", {"key": self.key, "words": []}, format="json").status_code, 403)
