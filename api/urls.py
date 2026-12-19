@@ -3,6 +3,7 @@ from . import views
 from . import phonics_views
 from . import ipa_views
 from . import shadowing_views
+from . import playground_views
 from django.http import JsonResponse
 from english import views as english_views
 
@@ -49,7 +50,6 @@ urlpatterns = [
     path("upload-image/", views.upload_image, name="upload-image"),
 
     #Amazon S3
-    path("upload-audio/", views.upload_audio, name="upload-audio"),
    
     path("create_eleven_lab_audio/", views.generate_eleven_lab_audio_and_save_to_azure, name='generate_save_eleven_lab_audio_to_azure'),
     # ElevenLabs audio returned directly (not saved), e.g. the teacher's Shadowing reference
@@ -107,6 +107,8 @@ urlpatterns = [
     path("ipa/pronounce/", ipa_views.ipa_pronounce, name="ipa-pronounce"),
     path("ipa/attempt/", ipa_views.ipa_attempt, name="ipa-attempt"),
     path("ipa/send/", ipa_views.ipa_send, name="ipa-send"),
+    # Playground: a student's recording, passed to the teacher (api/playground_views.py)
+    path("playground/voice/", playground_views.playground_voice, name="playground-voice"),
     path("ipa/submit/", ipa_views.ipa_submit, name="ipa-submit"),
     path("ipa/results/", ipa_views.ipa_results, name="ipa-results"),
     path("ipa/recording/", ipa_views.ipa_recording, name="ipa-recording"),

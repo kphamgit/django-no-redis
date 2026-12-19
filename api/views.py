@@ -493,43 +493,6 @@ def polly_tts(request):
         return JsonResponse({"error": str(e)}, status=502)
 
 
-@csrf_exempt
-def upload_audio(request):
-  # 1. Initialize the S3 client using your Django settings
-    s3_client = boto3.client(
-        's3',
-        aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
-        aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY,
-        region_name=settings.AWS_S3_REGION_NAME
-    )
-
-    #bucket_name = settings.AWS_STORAGE_BUCKET_NAME
-    audio_file = request.FILES.get('audio')
-    if audio_file:
-        # Inside your Django view
-        audio_file = request.FILES.get('audio')
-        audio_file.seek(0)  # 👈 ALWAYS add this line before uploading to S3
-    
-        s3_client.put_object(
-            Bucket=settings.AWS_STORAGE_BUCKET_NAME,
-            Key="audios/recordings/" + audio_file.name,
-            Body=audio_file,
-            ContentType="audio/webm"  # Set the correct content type for audio files
-        )
-        # student_3_3_2026_10-18-44_PM.webm
-        # split audio_file.name by "_" and get the first part as user name
-        user_name = audio_file.name.split("_")[0]
-        presigned_url = get_s3_audio_url("audios/recordings/" + audio_file.name)
-        settings.R_CONN.publish('notifications', json.dumps({
-            "message_type": "recording_received",
-            "content": presigned_url,
-            "user_name": user_name,
-        }))
-        
-        return JsonResponse({'status': 'Audio file uploaded successfully'})
-    else:
-        return JsonResponse({'error': 'No audio file provided'}, status=400)
-        
 class CreateUserView(generics.CreateAPIView):
     queryset = User.objects.all()
     serializer_class = UserSerializer
