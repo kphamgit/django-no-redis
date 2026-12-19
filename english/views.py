@@ -226,15 +226,6 @@ class QuestionRangeListView(generics.GenericAPIView):
         
 
       
-def button_choices(format, content):
-    """The words to make audio for: a Word Scramble's (6) or Button Select's (3) content split on
-    "/". A Button Select with a "|" is split on "|" only (its choices may contain slashes, e.g.
-    /iz/ | /haz/), as in the student app's buttonSelectChoices."""
-    if format == '3' and '|' in content:
-        return [w.strip() for w in content.split('|') if w.strip()]
-    return content.split("/")
-
-
 class QuestionCreateView(generics.ListCreateAPIView):
     serializer_class = QuestionSerializer
     permission_classes = [IsAuthenticated]
@@ -267,10 +258,10 @@ class QuestionCreateView(generics.ListCreateAPIView):
                 button_cloze_options=self.request.data.get('button_cloze_options', None),
                 video_segment_id=self.request.data.get('video_segment_id', None),
             )
-            if self.request.data.get('format') == '6' or self.request.data.get('format') == '3':
-                #print ("QuestionCreateView format = 6 ") # word scramble or button_select
+            # Word Scramble (6) chips get word audio; Button Select (3) buttons don't (they play no sound).
+            if self.request.data.get('format') == '6':
                 if self.request.data.get('content_language') in ['en', 'fr']:
-                    scrambled_words = button_choices(self.request.data.get('format'), self.request.data.get('content'))
+                    scrambled_words = self.request.data.get('content').split("/")
                     for word in scrambled_words:
                         make_word_audio(word, self.request.data.get('content_language', 'en'))
                     
@@ -635,10 +626,10 @@ class QuestionEditView(generics.RetrieveUpdateAPIView):
             # because it is included in validated_data only if not null
             serializer.save(video_segment_id=self.request.data.get('video_segment_id', None),)
             
-            if self.request.data.get('format') == '6' or self.request.data.get('format') == '3':
-                #print ("QuestionCreateView format = 6 ") # word scramble or button_select
+            # Word Scramble (6) chips get word audio; Button Select (3) buttons don't (they play no sound).
+            if self.request.data.get('format') == '6':
                 if self.request.data.get('content_language') in ['en', 'fr']:
-                    scrambled_words = button_choices(self.request.data.get('format'), self.request.data.get('content'))
+                    scrambled_words = self.request.data.get('content').split("/")
                     for word in scrambled_words:
                         make_word_audio(word, self.request.data.get('content_language', 'en'))
                     

@@ -6,12 +6,14 @@ maps an IPA symbol to itself ("ɪ": "ɪ") lets that symbol be typed as is, with 
 (piece) is written /pees/. Nothing else may be typed, apart from spaces (ignored) and stress marks
 (' or ˈ, ˌ). Keys are matched longest first, and case matters.
 
-Content: text with each blank's answer in square brackets, slashes included:
-    "A [/pees/] of cake."
-A blank may list several right answers with "*": "[/pees/*/peez/]".
+Content: the English sentence, with each blank's word and its answer in square brackets, separated
+by "|", slashes included:
+    "I [miss | /mɪs/] my family."
+Students see the sentence ("I miss my family.") with a box under "miss" for its sounds. A blank may
+list several right answers with "*": "[piece | /pees/*/peez/]".
 
 The answer key is made from the content when the question is saved (QuestionSerializer), never
-typed: the blanks' answers, as written, joined with "|" ("/pees/|/sheep/"). The student app sends the
+typed: the blanks' answers, as written, joined with "|" ("/mɪs/|/sheep/"). The student app sends the
 answers the same way ("|" can't be typed into a blank).
 
 Grading, per blank (5 points each): the student's answer and the key are both turned into IPA
@@ -56,7 +58,15 @@ def aliases() -> dict[str, str]:
 
 
 class ShorthandError(ValueError):
-    pass
+    def __init__(self, message: str, char: str | None = None):
+        super().__init__(message)
+        self.char = char  # the character that isn't allowed, if that's the problem
+
+
+# Keyboard letters students type for an IPA symbol they look like. When such a letter isn't allowed
+# and its symbol can be typed as is (the list maps it to itself, "ɪ": "ɪ"), the feedback names the symbol.
+# Only clear-cut ones: "u", say, could be meant as ʊ or uː.
+LOOK_ALIKES = {"i": "ɪ", "I": "ɪ", ":": "ː"}
 
 
 def to_ipa(shorthand: str) -> str:
@@ -81,7 +91,7 @@ def to_ipa(shorthand: str) -> str:
             out.append(STRESS[text[i]])
             i += 1
         else:
-            raise ShorthandError(f'"{text[i]}" isn\'t in the shorthand list')
+            raise ShorthandError(f'"{text[i]}" isn\'t in the shorthand list', char=text[i])
     return "".join(out)
 
 
@@ -96,19 +106,38 @@ def answer_to_ipa(answer: str) -> str:
     return f"/{sounds}/"
 
 
+def blank_parts(blank: str) -> tuple[str | None, str]:
+    """A blank's word and its answer(s): "miss | /mɪs/" -> ("miss", "/mɪs/"). With no "|" (a mistake,
+    caught by content_problem): (None, the whole blank)."""
+    if SEPARATOR in blank:
+        word, answers = blank.split(SEPARATOR, 1)
+        return word.strip(), answers.strip()
+    return None, blank.strip()
+
+
 def blanks(content: str) -> list[str]:
-    """Each blank's text (what's inside its brackets), in order."""
-    return [b.strip() for b in _BLANK.findall(content or "")]
+    """Each blank's answer(s), as written (without its word), in order."""
+    return [blank_parts(b)[1] for b in _BLANK.findall(content or "")]
+
+
+def blank_words(content: str) -> list[str | None]:
+    """Each blank's English word, in order."""
+    return [blank_parts(b)[0] for b in _BLANK.findall(content or "")]
 
 
 def content_problem(content: str) -> str | None:
     """Why the content can't be an IPA Cloze question, or None."""
-    found = blanks(content)
-    if not found:
-        return "Put each answer in square brackets, e.g. A [/pees/] of cake."
-    for i, blank in enumerate(found, 1):
+    raw = [b.strip() for b in _BLANK.findall(content or "")]
+    if not raw:
+        return "Put each word and its answer in square brackets, e.g. I [miss | /mɪs/] my family."
+    for i, whole in enumerate(raw, 1):
+        word, blank = blank_parts(whole)
+        if word is None:
+            return f'Blank {i} ("{whole}"): put the English word, then "|", then its answer, e.g. [miss | /mɪs/].'
+        if not word:
+            return f'Blank {i} ("{whole}"): put the English word before the "|", e.g. [miss | /mɪs/].'
         if SEPARATOR in blank:
-            return f'Blank {i} ("{blank}"): "|" can\'t be used in an answer.'
+            return f'Blank {i} ("{whole}"): use one "|", between the word and its answer.'
         for answer in blank.split(ALTERNATIVES):
             if not answer.strip():
                 return f"Blank {i} is empty: type its answer between the brackets."
@@ -122,6 +151,22 @@ def content_problem(content: str) -> str | None:
 def answer_key(content: str) -> str:
     """The answer key stored with the question: the blanks, as written, joined with "|"."""
     return SEPARATOR.join(blanks(content))
+
+
+def answer_note(answer: str) -> str | None:
+    """Why an answer can't be read, for the student's feedback, or None if it can."""
+    if not (answer or "").strip():
+        return None
+    try:
+        answer_to_ipa(answer)
+        return None
+    except ShorthandError as e:
+        if e.char is None:  # no slashes, or nothing between them
+            return "Put your answer between slashes, e.g. /.../." if "must" in str(e) else "There's nothing between the slashes."
+        symbol = LOOK_ALIKES.get(e.char)
+        if symbol and aliases().get(symbol) == symbol:
+            return f'"{e.char}" isn\'t allowed: use the IPA symbol {symbol} instead.'
+        return f'"{e.char}" isn\'t allowed in an answer.'
 
 
 def _ipa_or_none(answer: str) -> str | None:
@@ -146,6 +191,7 @@ def check_ipa_cloze(user_answer: str, key: str) -> dict:
             "answer_key": expected.split(ALTERNATIVES)[0].strip(),
             "error_flag": not ok,
             "score": POINTS_PER_BLANK if ok else 0,
+            "note": None if ok else answer_note(given),  # why it couldn't be read, e.g. "i" for ɪ
         })
     return {
         "error_flag": any(r["error_flag"] for r in results),
@@ -178,7 +224,8 @@ def preview(content: str) -> dict:
         "problem": problem,
         "answer_key": None if problem else answer_key(content),
         "blanks": [] if problem else [
-            {"shorthand": b, "ipa": [answer_to_ipa(a) for a in b.split(ALTERNATIVES)]} for b in blanks(content)
+            {"word": w, "shorthand": b, "ipa": [answer_to_ipa(a) for a in b.split(ALTERNATIVES)]}
+            for w, b in zip(blank_words(content), blanks(content))
         ],
         "aliases": aliases(),
         "consonants": "".join(CONSONANTS),
