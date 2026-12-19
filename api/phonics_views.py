@@ -1086,13 +1086,19 @@ def _word_verdicts(words, most):
 # exercise's folder, with its result in <user>_attempt<n>.json since 2026-12-16 (older takes have
 # the recording only) and the teacher's verdict in .judgement.json.
 LIVE_TAKES_LIST_LIMIT = 300
-_LIVE_TAKE = re.compile(r"^(?P<phonics_id>[^/]+)/(?P<user>.+)_attempt(?P<attempt>\d+)\.wav$")
+_LIVE_TAKE = re.compile(r"^(?P<exercise_id>[^/]+)/(?P<user>.+)_attempt(?P<attempt>\d+)\.wav$")
 
 
 @api_view(["GET"])
 def phonics_live_takes(request):
-    """Teachers only. The students' live takes, newest first (at most LIVE_TAKES_LIST_LIMIT).
-    Returns {prefix, limit, expiry_days, takes: [{key (without .wav), phonics_id, user_name, attempt,
+    """Teachers only. The students' live Phonics takes: see list_live_takes."""
+    return list_live_takes(request, STUDENT_RECORDINGS_PREFIX)
+
+
+def list_live_takes(request, prefix):
+    """Teachers only. The students' live takes under `prefix` (<exercise id>/<user>_attempt<n>.wav, as
+    live Phonics and live IPA keep them), newest first (at most LIVE_TAKES_LIST_LIMIT).
+    Returns {prefix, limit, expiry_days, takes: [{key (without .wav), exercise_id, user_name, attempt,
     saved_at, audio_url (an hour), record (the .json: the take and what was sent; null on older
     takes), judgement | null, expires: {take, judgement | null}: each {at, from_s3}}]}."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1103,12 +1109,12 @@ def phonics_live_takes(request):
     objects = {}
     try:
         for page in s3.get_paginator("list_objects_v2").paginate(
-                Bucket=settings.AWS_STORAGE_BUCKET_NAME, Prefix=STUDENT_RECORDINGS_PREFIX):
+                Bucket=settings.AWS_STORAGE_BUCKET_NAME, Prefix=prefix):
             objects.update((o["Key"], o) for o in page.get("Contents", []))
     except Exception as e:
-        print("phonics: listing the live takes failed:", e)
+        print("listing the live takes failed:", prefix, e)
         return JsonResponse({"error": "The takes couldn't be listed."}, status=502)
-    wavs = sorted((o for k, o in objects.items() if _LIVE_TAKE.match(k[len(STUDENT_RECORDINGS_PREFIX):])),
+    wavs = sorted((o for k, o in objects.items() if _LIVE_TAKE.match(k[len(prefix):])),
                   key=lambda o: o["LastModified"], reverse=True)[:LIVE_TAKES_LIST_LIMIT]
     # Whether the expiry rule is on: S3 puts the deletion date on a file a rule covers.
     rule_on = False
@@ -1125,13 +1131,13 @@ def phonics_live_takes(request):
 
     def load(obj):
         base = obj["Key"][:-len(".wav")]
-        m = _LIVE_TAKE.match(obj["Key"][len(STUDENT_RECORDINGS_PREFIX):])
+        m = _LIVE_TAKE.match(obj["Key"][len(prefix):])
         record = _read_json(s3, f"{base}.json")[0] if f"{base}.json" in objects else None
         judgement_key = base + _JUDGEMENT_SUFFIX
         judgement = _read_json(s3, judgement_key)[0] if judgement_key in objects else None
         return {
             "key": base,
-            "phonics_id": m["phonics_id"],
+            "exercise_id": m["exercise_id"],
             "user_name": (record or {}).get("user_name") or m["user"],
             "attempt": int(m["attempt"]),
             "saved_at": obj["LastModified"].isoformat(),
@@ -1147,7 +1153,7 @@ def phonics_live_takes(request):
         t["audio_url"] = presigner.generate_presigned_url(
             "get_object", Params={"Bucket": settings.AWS_STORAGE_BUCKET_NAME, "Key": f"{t['key']}.wav"},
             ExpiresIn=3600)
-    return JsonResponse({"prefix": STUDENT_RECORDINGS_PREFIX, "limit": LIVE_TAKES_LIST_LIMIT,
+    return JsonResponse({"prefix": prefix, "limit": LIVE_TAKES_LIST_LIMIT,
                          "expiry_days": TAKES_EXPIRY_DAYS, "takes": takes})
 
 

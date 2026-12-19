@@ -77,6 +77,11 @@ class IpaViewsTests(SimpleTestCase):
             )
         )
         self.assertEqual(self.redis.published[-1][1]["message_type"], "ipa_result")
+        # The result is kept next to the recording, with what was sent.
+        kept = {c.kwargs["Key"]: c.kwargs["Body"] for c in self.s3.put_object.call_args_list}
+        record = json.loads(kept[next(k for k in kept if k.endswith("student1_attempt1.json"))])
+        self.assertEqual(record["exercise"]["items"], ["neɪshần"])
+        self.assertEqual(record["score"]["overall_score"], 93.0)
 
         req_res = self.factory.get("/api/ipa/results/")
         force_authenticate(req_res, user=self.teacher)

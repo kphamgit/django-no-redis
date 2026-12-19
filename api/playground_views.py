@@ -4,12 +4,21 @@ recording goes to the teacher's Playground tab. Nothing is scored.
 POST /api/playground/voice/ (a logged-in user, multipart "audio": the WAV): stores it in S3 at
 <SHADOWING_S3_ROOT>audios/playground_voices/<username>/<timestamp>.wav and publishes a
 "playground_voice" message on Redis's "notifications" channel, which ws-server passes to the teacher
-only: {content: {url, sent_at}, user_name}. The url is a link that works for VOICE_LINK_SECONDS.
+only: {content: {url, key, sent_at}, user_name}. The url is a link that works for VOICE_LINK_SECONDS.
 The student is the logged-in user, never something the request says.
+
+POST /api/playground/voice/delete/ (staff only, {"keys": [...]}) deletes recordings; only keys in
+the playground_voices folder are accepted.
+
+Recordings older than VOICE_MAX_AGE are deleted by delete_old_playground_voices(): every so often
+when a recording arrives, and by `python manage.py delete_old_playground_voices` (e.g. Heroku
+Scheduler). There's no S3 expiry rule: the app's AWS user isn't allowed to set one.
 """
 
 import json
 import re
+import time
+from datetime import timedelta
 
 from django.conf import settings
 from django.utils import timezone
@@ -21,12 +30,78 @@ from .shadowing_views import _s3
 
 MAX_BYTES = 10 * 1024 * 1024   # a few minutes of 16 kHz mono WAV
 VOICE_LINK_SECONDS = 12 * 3600  # long enough for a lesson
+VOICE_MAX_AGE = timedelta(days=7)
+CLEANUP_EVERY_SECONDS = 6 * 60 * 60
+MAX_DELETE_KEYS = 1000          # what one S3 delete_objects call takes
+
+
+def voices_prefix():
+    return f"{settings.SHADOWING_S3_ROOT}audios/playground_voices/"
 
 
 def voice_key(username, when):
     """Where a voice is kept: the user's own folder, named by the time it arrived."""
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", username) or "user"
-    return f"{settings.SHADOWING_S3_ROOT}audios/playground_voices/{safe}/{when.strftime('%Y%m%d-%H%M%S-%f')}.wav"
+    return f"{voices_prefix()}{safe}/{when.strftime('%Y%m%d-%H%M%S-%f')}.wav"
+
+
+def is_voice_key(key):
+    """A key in the playground_voices folder, at most one folder (the student's) deep."""
+    if not isinstance(key, str) or ".." in key or not key.startswith(voices_prefix()):
+        return False
+    return re.fullmatch(r"[A-Za-z0-9_.-]+/[0-9-]+\.wav", key[len(voices_prefix()):]) is not None
+
+
+def _delete_keys(s3, keys):
+    for start in range(0, len(keys), MAX_DELETE_KEYS):
+        s3.delete_objects(Bucket=settings.AWS_STORAGE_BUCKET_NAME,
+                          Delete={"Objects": [{"Key": k} for k in keys[start:start + MAX_DELETE_KEYS]],
+                                  "Quiet": True})
+
+
+def delete_old_playground_voices():
+    """Delete the recordings more than VOICE_MAX_AGE old. Returns how many were deleted."""
+    s3 = _s3()
+    cutoff = timezone.now() - VOICE_MAX_AGE
+    old = []
+    for page in s3.get_paginator("list_objects_v2").paginate(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME, Prefix=voices_prefix()):
+        old += [o["Key"] for o in page.get("Contents", []) if o["LastModified"] < cutoff]
+    if old:
+        _delete_keys(s3, old)
+        print(f"🧹 Deleted {len(old)} playground recording(s) over {VOICE_MAX_AGE.days} days old")
+    return len(old)
+
+
+_last_cleanup = 0.0
+
+
+def maybe_delete_old_playground_voices():
+    global _last_cleanup
+    if _last_cleanup and time.monotonic() - _last_cleanup < CLEANUP_EVERY_SECONDS:
+        return
+    _last_cleanup = time.monotonic()
+    try:
+        delete_old_playground_voices()
+    except Exception as e:  # never fail the request for this
+        print("delete_old_playground_voices failed:", e)
+
+
+@api_view(["POST"])
+def delete_playground_voices(request):
+    if not request.user.is_staff:
+        return Response({"error": "Only the teacher can delete recordings."}, status=403)
+    keys = request.data.get("keys")
+    if not isinstance(keys, list) or not keys:
+        return Response({"error": "No recordings were chosen."}, status=400)
+    if len(keys) > MAX_DELETE_KEYS or not all(is_voice_key(k) for k in keys):
+        return Response({"error": "Those aren't playground recordings."}, status=400)
+    try:
+        _delete_keys(_s3(), keys)
+    except Exception as e:
+        print("delete_playground_voices failed:", e)
+        return Response({"error": "Deleting the recordings failed."}, status=502)
+    return Response({"deleted": len(keys)})
 
 
 @api_view(["POST"])
@@ -51,10 +126,11 @@ def playground_voice(request):
     try:
         settings.R_CONN.publish("notifications", json.dumps({
             "message_type": "playground_voice",
-            "content": {"url": url, "sent_at": sent_at},
+            "content": {"url": url, "key": key, "sent_at": sent_at},
             "user_name": request.user.username,
         }))
     except Exception as e:
         print("playground_voice: telling the teacher failed:", e)
         return Response({"error": "The recording was saved, but the teacher couldn't be told."}, status=502)
+    maybe_delete_old_playground_voices()
     return Response({"sent_at": sent_at}, status=201)

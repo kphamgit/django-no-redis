@@ -305,7 +305,7 @@ class PhonicsLiveTakeReviewTests(TestCase):
         by_attempt = {t["attempt"]: t for t in takes}
         self.assertIsNone(by_attempt[1]["record"])
         self.assertEqual(by_attempt[2]["record"]["exercise"]["letters"], ["z", "is"])
-        self.assertEqual((by_attempt[2]["phonics_id"], by_attempt[2]["user_name"]), ("abc123", "minh"))
+        self.assertEqual((by_attempt[2]["exercise_id"], by_attempt[2]["user_name"]), ("abc123", "minh"))
         self.assertEqual(by_attempt[2]["audio_url"], f"https://s3/{self.key}.wav")
 
         res = self.client.post("/api/phonics/judge_live_take/", {

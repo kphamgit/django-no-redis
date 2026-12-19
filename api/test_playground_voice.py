@@ -34,7 +34,62 @@ class PlaygroundVoiceTests(TestCase):
         self.assertEqual(message["message_type"], "playground_voice")
         self.assertEqual(message["user_name"], "stu")  # the logged-in user, not the file name
         self.assertEqual(message["content"]["url"], "https://signed/link")
+        self.assertEqual(message["content"]["key"], key)
 
     def test_no_recording(self):
         self.client.force_authenticate(self.student)
         self.assertEqual(self.post().status_code, 400)
+
+
+class DeletePlaygroundVoicesTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.student = User.objects.create_user(username="stu", password="pw")
+        self.teacher = User.objects.create_user(username="teacher", password="pw", is_staff=True)
+
+    def delete(self, keys):
+        return self.client.post("/api/playground/voice/delete/", {"keys": keys}, format="json")
+
+    def key(self, rest):
+        from django.conf import settings
+        return f"{settings.SHADOWING_S3_ROOT}audios/playground_voices/{rest}"
+
+    @mock.patch("api.playground_views._s3")
+    def test_the_teacher_deletes(self, s3):
+        self.client.force_authenticate(self.teacher)
+        keys = [self.key("stu/20261219-101500-123456.wav")]
+        res = self.delete(keys)
+        self.assertEqual(res.status_code, 200)
+        objects = s3.return_value.delete_objects.call_args.kwargs["Delete"]["Objects"]
+        self.assertEqual(objects, [{"Key": keys[0]}])
+
+    @mock.patch("api.playground_views._s3")
+    def test_students_cannot(self, s3):
+        self.client.force_authenticate(self.student)
+        self.assertEqual(self.delete([self.key("stu/20261219-101500-123456.wav")]).status_code, 403)
+        s3.return_value.delete_objects.assert_not_called()
+
+    @mock.patch("api.playground_views._s3")
+    def test_only_playground_recordings(self, s3):
+        self.client.force_authenticate(self.teacher)
+        for bad in ["audios/phonics/letters/a.mp3", self.key("../x.wav"), self.key("stu/../../a.wav"),
+                    self.key("stu"), self.key("a/b/1.wav")]:
+            self.assertEqual(self.delete([bad]).status_code, 400, bad)
+        self.assertEqual(self.delete([]).status_code, 400)
+        s3.return_value.delete_objects.assert_not_called()
+
+
+class DeleteOldPlaygroundVoicesTests(TestCase):
+    @mock.patch("api.playground_views._s3")
+    def test_deletes_only_old_ones(self, s3):
+        from datetime import timedelta
+        from django.utils import timezone
+        from api.playground_views import delete_old_playground_voices
+        now = timezone.now()
+        s3.return_value.get_paginator.return_value.paginate.return_value = [{"Contents": [
+            {"Key": "old.wav", "LastModified": now - timedelta(days=8)},
+            {"Key": "new.wav", "LastModified": now - timedelta(days=6)},
+        ]}]
+        self.assertEqual(delete_old_playground_voices(), 1)
+        objects = s3.return_value.delete_objects.call_args.kwargs["Delete"]["Objects"]
+        self.assertEqual(objects, [{"Key": "old.wav"}])

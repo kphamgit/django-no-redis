@@ -109,9 +109,12 @@ urlpatterns = [
     path("ipa/send/", ipa_views.ipa_send, name="ipa-send"),
     # Playground: a student's recording, passed to the teacher (api/playground_views.py)
     path("playground/voice/", playground_views.playground_voice, name="playground-voice"),
+    path("playground/voice/delete/", playground_views.delete_playground_voices, name="playground-voice-delete"),
     path("ipa/submit/", ipa_views.ipa_submit, name="ipa-submit"),
     path("ipa/results/", ipa_views.ipa_results, name="ipa-results"),
     path("ipa/recording/", ipa_views.ipa_recording, name="ipa-recording"),
+    path("ipa/live_takes/", ipa_views.ipa_live_takes, name="ipa-live-takes"),
+    path("ipa/delete_live_takes/", ipa_views.ipa_delete_live_takes, name="ipa-delete-live-takes"),
     path("ipa/save_test/", ipa_views.ipa_save_test, name="ipa-save-test"),
   
     #Microsoft Azure Text-to-Speech

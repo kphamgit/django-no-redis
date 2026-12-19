@@ -34,6 +34,8 @@ from .phonics_views import (
     _score_summary,
     _upstream_error_status,
     _youtube_video_id,
+    delete_takes,
+    list_live_takes,
 )
 
 IPA_LATEST_KEY = "ipa:latest"
@@ -320,7 +322,8 @@ def ipa_send(request):
 def ipa_submit(request):
     """Student hands in a recorded IPA take: saved to S3 and broadcast to the teacher."""
     ipa_id = str(request.data.get("ipa_id") or "").strip()
-    if not _load_ipa_exercise(ipa_id):
+    exercise = _load_ipa_exercise(ipa_id)
+    if not exercise:
         return JsonResponse({"error": "This IPA exercise is no longer active."}, status=404)
 
     recorded = request.FILES.get("recorded_file")
@@ -350,6 +353,15 @@ def ipa_submit(request):
         "recording_s3_key": s3_key,
         "score": _score_summary(request.data.get("result")),
     }
+    # The take with what was sent, next to the recording (<user>_attempt<n>.json), for the teacher
+    # app's Live IPA Recordings after Redis has dropped it. A failed upload is only logged.
+    try:
+        record = {**take, "exercise": {k: exercise.get(k) for k in ("items", "show_ipa", "target_sound")}}
+        _s3().put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key[:-len(".wav")] + ".json",
+                         Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
+                         ContentType="application/json")
+    except Exception as e:
+        print("ipa: keeping the take's result failed for", user_name, e)
     settings.R_CONN.hset(_ipa_results_key(ipa_id), user_name, json.dumps(take))
     settings.R_CONN.expire(_ipa_results_key(ipa_id), EXERCISE_TTL_SECONDS)
     settings.R_CONN.publish(
@@ -395,6 +407,19 @@ def ipa_recording(request):
     resp = HttpResponse(obj["Body"].read(), content_type="audio/wav")
     resp["Cache-Control"] = "no-store"
     return resp
+
+
+@api_view(["GET"])
+def ipa_live_takes(request):
+    """Teachers only. The students' live IPA takes (teacher app: Students Phonics Recordings → Live
+    IPA Recordings): see phonics_views.list_live_takes."""
+    return list_live_takes(request, STUDENT_IPA_RECORDINGS_PREFIX)
+
+
+@api_view(["POST"])
+def ipa_delete_live_takes(request):
+    """Teachers only: deletes live IPA takes (see phonics_views.delete_takes)."""
+    return delete_takes(request, STUDENT_IPA_RECORDINGS_PREFIX)
 
 
 def _expected_items(raw):
