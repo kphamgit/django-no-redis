@@ -33,7 +33,7 @@ class QuestionSerializer(serializers.ModelSerializer):
     #video_segment = serializers.PrimaryKeyRelatedField(queryset=VideoSegment.objects.all(), required=False, allow_null=False)
     class Meta:
         model = Question
-        fields = ["id", "quiz_id", "video_segment_id", "question_number", "question_purpose", "content", "content_language", "format", "answer_key", "instructions", 
+        fields = ["id", "quiz_id", "video_segment_id", "question_number", "content", "content_language", "format", "answer_key", "instructions", 
         "prompt", "audio", "audio_id", "score", "button_cloze_options", "timeout", "hint", "explanation",
         "hide_text", "scoring_options"]
         #fields = '__all__'
@@ -79,12 +79,12 @@ class UnitSerializer(serializers.ModelSerializer):
 class CategorySerializer(serializers.ModelSerializer):
     class Meta:
         model = Category
-        fields = ["id", "level_id", "name", "category_number"]
+        fields = ["id", "level_id", "name", "category_number", "description"]
         
 class LevelSerializer(serializers.ModelSerializer):
     class Meta:
         model = Level
-        fields = ["id", "name", "level_number", "categories"]
+        fields = ["id", "name", "level_number", "description", "categories"]
         extra_kwargs = {"categories": {"read_only": True}}
         
 class UserSerializer(serializers.ModelSerializer):
@@ -92,11 +92,12 @@ class UserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = User
-        fields = ["id", "username", "is_staff", "is_superuser", "student_staff", "group", "group_name"]
+        fields = ["id", "username", "is_staff", "is_superuser", "student_staff", "group", "group_name", "level"]
         extra_kwargs = {"is_staff": {"read_only": True}, "is_superuser": {"read_only": True}}
 
     group = serializers.SerializerMethodField()       # the group's id, or None
     group_name = serializers.SerializerMethodField()  # the group's name, or ""
+    level = serializers.SerializerMethodField()       # the profile's level, or None
 
     def get_student_staff(self, obj):
         profile = getattr(obj, 'profile', None)
@@ -105,6 +106,10 @@ class UserSerializer(serializers.ModelSerializer):
     def get_group(self, obj):
         profile = getattr(obj, 'profile', None)
         return getattr(profile, 'group_id', None)
+
+    def get_level(self, obj):
+        profile = getattr(obj, 'profile', None)
+        return getattr(profile, 'level', None)
 
     def get_group_name(self, obj):
         profile = getattr(obj, 'profile', None)
@@ -131,12 +136,20 @@ class QuizSerializer(serializers.ModelSerializer):
     class Meta:
         model = Quiz
         #fields = ["id", "unit_id", "name", "quiz_number", "video_url", "questions"]
-        fields = ["id", "unit_id", "name", "quiz_number", "video_url", "reading", "quiz_type", "description", "questions", "video_segments"]
+        fields = ["id", "unit_id", "name", "quiz_number", "video_url", "reading", "quiz_type", "purpose", "description", "questions", "video_segments"]
         
         extra_kwargs = {
            "questions": {"required": False},  # Make the "questions" field optional
            "video_segments": {"required": False}  # Make the "video_segments" field optional
         }
+
+    def validate(self, attrs):
+        # Practices are questions only for now: no video, no reading (TakePractice shows neither).
+        purpose = attrs.get("purpose", getattr(self.instance, "purpose", "quiz"))
+        quiz_type = attrs.get("quiz_type", getattr(self.instance, "quiz_type", "questions_only"))
+        if purpose == "practice" and quiz_type != "questions_only":
+            raise serializers.ValidationError({"error": "A practice can only be a questions-only quiz for now (no video or reading)."})
+        return attrs
 
 class CardSerializer(serializers.ModelSerializer):
     class Meta:

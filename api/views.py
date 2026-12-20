@@ -108,6 +108,7 @@ def current_user(request):
         "student_staff": bool(getattr(profile, 'student_staff', False)),
         "group": group.name if group else "",  # the user's group (teacher app → Groups), "" = none
         "group_number": group.group_number if group else None,
+        "level": getattr(profile, 'level', None),  # the user's level (teacher app → Users), None = not set
     })
 
 

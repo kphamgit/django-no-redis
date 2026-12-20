@@ -27,7 +27,7 @@ class QuizDetailSerializer(serializers.ModelSerializer):
     video_segments = VideoSegmentSerializer(many=True)
     class Meta:
         model = Quiz
-        fields = ["id", "name", "quiz_number", "video_url", "reading", "quiz_type", "description", "video_segments",]
+        fields = ["id", "name", "quiz_number", "video_url", "reading", "quiz_type", "purpose", "description", "video_segments",]
         #extra_kwargs = {
         #    "questions": {"required": False}  # Make the "questions" field optional
         # }
@@ -65,7 +65,7 @@ class CategoryWithUnitsSerializer(serializers.ModelSerializer):
     units = UnitWithQuizzesSerializer(many=True, read_only=True)
     class Meta:
         model = Category
-        fields = ["id", "level_id", "name", "category_number", "units"]
+        fields = ["id", "level_id", "name", "category_number", "description", "units"]
         extra_kwargs = {
             "units": {"required": False}  # Make the "questions" field optional
         }
@@ -74,7 +74,7 @@ class CategoryWithUnitsSerializer1(serializers.ModelSerializer):
     units = UnitSerializer(many=True, read_only=True)
     class Meta:
         model = Category
-        fields = ["id", "level_id", "name", "category_number", "units"]
+        fields = ["id", "level_id", "name", "category_number", "description", "units"]
         extra_kwargs = {
             "units": {"required": False}  # Make the "questions" field optional
         }
@@ -82,13 +82,13 @@ class CategoryWithUnitsSerializer1(serializers.ModelSerializer):
 class CategoryWithoutUnitsSerializer(serializers.ModelSerializer):
     class Meta:
         model = Category
-        fields = ["id", "level_id", "name", "category_number"]
+        fields = ["id", "level_id", "name", "category_number", "description"]
 
 class LevelWithCategoriesSerializer(serializers.ModelSerializer):
     categories = CategoryWithoutUnitsSerializer(many=True, read_only=True)
     class Meta:
         model = Level
-        fields = ["id", "name", "level_number", "categories"]
+        fields = ["id", "name", "level_number", "description", "categories"]
         #extra_kwargs = {"author": {"read_only": True}}
         extra_kwargs = {
             "categories": {"required": False}  # Make the "questions" field optional

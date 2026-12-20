@@ -33,6 +33,8 @@ class Profile(models.Model):
     group = models.ForeignKey(Group, on_delete=models.SET_NULL, null=True, blank=True, related_name="profiles")
     # A student who also has some staff/helper privileges (distinct from Django's is_staff).
     student_staff = models.BooleanField(default=False)
+    # The user's level, a whole number set by the teacher (teacher app: Users); null when not set.
+    level = models.PositiveIntegerField(null=True, blank=True)
 
     def __str__(self):
         return f'{self.user.username} Profile'
@@ -53,6 +55,8 @@ class Profile(models.Model):
 class Level(models.Model):
     name = models.CharField(max_length=100)
     level_number = models.IntegerField()
+    # What the level covers, shown in the teacher app's Levels table; "" when none.
+    description = models.TextField(blank=True, default="")
     
     def __str__(self):
         return self.name
@@ -60,6 +64,8 @@ class Level(models.Model):
 class Category(models.Model):
     name = models.CharField(max_length=100)
     category_number = models.IntegerField()
+    # What the category covers (teacher app → Categories); "" when none.
+    description = models.TextField(blank=True, default="")
     level = models.ForeignKey(Level, on_delete=models.CASCADE, related_name="categories", default=None, null=True)
     
     def __str__(self):
@@ -85,6 +91,13 @@ class Quiz(models.Model):
     video_url = models.CharField(null=True, blank=True)
     reading = models.TextField(null=True, blank=True)  # rich-text/HTML: paragraphs and/or <img> pictures
     quiz_type = models.CharField(max_length=20, choices=QUIZ_TYPE_CHOICES, default="questions_only")
+    # A practice is taken question by question until the answer is right (api/practice_views.py);
+    # a quiz is answered once per question and scored. Practices are questions only for now.
+    PURPOSE_CHOICES = [
+        ("quiz", "Quiz"),
+        ("practice", "Practice"),
+    ]
+    purpose = models.CharField(max_length=20, choices=PURPOSE_CHOICES, default="quiz")
     description = models.TextField(null=True, blank=True)
 
     def __str__(self):
@@ -160,7 +173,6 @@ class Question(models.Model):
     button_cloze_options=models.TextField(max_length=200, blank=True, null=True, default="")
     explanation = models.TextField(max_length=1000, blank=True, null=True, default="")
     hint = models.CharField(max_length=500, blank=True, null=True, default="")
-    question_purpose = models.CharField(max_length=50, blank=True, null=True, default="practice")  # e.g., "practice", "tutorial",
     # Shadowing (format 9) only: the student repeats the sentence (content) after the question's
     # audio. hide_text keeps the sentence hidden until their first try; scoring_options is how the
     # recording is scored, in the Shadowing panel's shape (see shadowing_views._options_from).
@@ -204,7 +216,34 @@ class QuestionAttempt(models.Model):
 
     def __str__(self):
         return f"Quesion Attempt for id {self.id} with question attempt number: {self.question.question_number}"
-    
+
+
+class PracticeAttempt(models.Model):
+    """One run of a practice (a Quiz with purpose "practice") by a student, start to finish.
+    Kept apart from QuizAttempt: practices aren't scored and never count in quiz results."""
+    quiz = models.ForeignKey(Quiz, on_delete=models.CASCADE, related_name="practice_attempts")
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="practice_attempts")
+    created_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)  # set when the student finishes
+
+    def __str__(self):
+        return f"Practice {self.quiz_id} by {self.user.username} ({self.created_at:%Y-%m-%d})"
+
+
+class PracticeQuestionAttempt(models.Model):
+    """A question of a practice run: how many tries the student needed to get it right."""
+    practice_attempt = models.ForeignKey(PracticeAttempt, on_delete=models.CASCADE, related_name="question_attempts")
+    question = models.ForeignKey(Question, on_delete=models.CASCADE, related_name="practice_question_attempts")
+    tries = models.PositiveIntegerField(default=0)  # every checked answer, the right one included
+    solved = models.BooleanField(default=False)
+    last_answer = models.CharField(max_length=1000, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["practice_attempt", "question"], name="one_row_per_practice_question"),
+        ]
+
 class Card(models.Model):
     # Shared global card content (front = text, back = definition). One row per word,
     # reused by all users. Per-user spaced-repetition scheduling lives in CardReview.

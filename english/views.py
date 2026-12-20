@@ -80,6 +80,19 @@ class UserListView(generics.ListAPIView):
         return User.objects.select_related('profile__group').order_by('id')
 
 
+def _level_from(value):
+    """(the level: a whole number from 0, or None for null/"", and an error message or None)."""
+    if value in (None, ""):
+        return None, None
+    try:
+        level = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None, "Level must be a whole number."
+    if level < 0:
+        return None, "Level can't be negative."
+    return level, None
+
+
 def _group_from(value):
     """(the Group with this id, or None for null/"", and an error message or None)."""
     from api.models import Group
@@ -108,10 +121,17 @@ class UserCreateView(generics.CreateAPIView):
             return Response({"error": error}, status=400)
         if group is None:
             return Response({"error": "Choose a group for the new user."}, status=400)
+        level, error = _level_from(request.data.get('level'))
+        if error:
+            return Response({"error": error}, status=400)
         user = User(username=User.normalize_username(username))
         user.set_password(password)  # hashes it (never store it in plain text)
         user.initial_group = group   # for the profile that api/signals.py makes
         user.save()
+        if level is not None:
+            profile = _profile_of(user)
+            profile.level = level
+            profile.save(update_fields=["level"])
         return Response(UserSerializer(user).data, status=201)
 
 
@@ -364,6 +384,7 @@ class UnitCreateView(generics.ListCreateAPIView):
   
            
 @api_view(["GET"])
+@permission_classes([IsAdminUser])  # teacher app → Utils → Manage Quiz Attempts
 def quiz_attempt_get_question_attempts(request, pk):
     """
     List all question attempts for a quiz attempt
@@ -379,15 +400,17 @@ def quiz_attempt_get_question_attempts(request, pk):
     
     
 @api_view(["GET"])
+@permission_classes([IsAdminUser])  # teacher app → Utils → Manage Quiz Attempts
 def quiz_attempt_list(request):
     """
-    List all quizzes, 
+    List all quiz attempts, newest first.
     """
-    quiz_attempts = QuizAttempt.objects.all()
+    quiz_attempts = QuizAttempt.objects.order_by("-created_at", "-id")
     serializer = QuizAttemptSerializer(quiz_attempts, many=True)
     return Response(serializer.data)
 
 @api_view(["DELETE"])
+@permission_classes([IsAdminUser])
 def quiz_attempt_delete(request, pk):
     try:
         quiz_attempt = QuizAttempt.objects.get(id=pk)
@@ -397,6 +420,7 @@ def quiz_attempt_delete(request, pk):
         return Response({"error": "Quiz attempt not found."}, status=404)
     
 @api_view(["POST"])
+@permission_classes([IsAdminUser])  # teacher app → Utils → Manage Quiz Attempts
 def quiz_attempt_bulk_delete(request):
    
     # request data : {'ids': ['18']}
@@ -461,6 +485,7 @@ def _user_detail_payload(user):
         "is_staff": user.is_staff,
         "student_staff": bool(getattr(profile, 'student_staff', False)),
         "group": getattr(profile, 'group_id', None),  # the user's Group id, or None
+        "level": getattr(profile, 'level', None),      # a whole number, or None (not set)
     }
 
 
@@ -478,15 +503,20 @@ def get_user_detail(request, user_id):
 @api_view(["PATCH", "POST"])
 @permission_classes([IsAdminUser])
 def update_user(request, user_id):
-    """Update a user's username, first_name, last_name, email, is_staff, student_staff and group
-    (a Group id, or null for none: staff only, as every student is in a group) (admin only)."""
+    """Update a user's username, first_name, last_name, email, is_staff, student_staff, group
+    (a Group id, or null for none: staff only, as every student is in a group) and level (a whole
+    number from 0, or null for none) (admin only)."""
     try:
         user = User.objects.get(id=user_id)
     except User.DoesNotExist:
         return Response({"error": "User not found."}, status=404)
 
     data = request.data
-    # Checked first, so a bad group saves nothing.
+    # Checked first, so a bad level or group saves nothing.
+    level_given = "level" in data
+    new_level, error = _level_from(data.get("level")) if level_given else (None, None)
+    if error:
+        return Response({"error": error}, status=400)
     group_given = "group" in data
     old_group = getattr(getattr(user, 'profile', None), 'group', None)
     new_group = old_group
@@ -533,6 +563,11 @@ def update_user(request, user_id):
         profile = _profile_of(user)
         profile.student_staff = bool(new_student_staff)
         profile.save()
+
+    if level_given:
+        profile = _profile_of(user)
+        profile.level = new_level
+        profile.save(update_fields=["level"])
 
     if group_given:
         profile = _profile_of(user)

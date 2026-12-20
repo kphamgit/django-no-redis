@@ -4,6 +4,7 @@ from . import phonics_views
 from . import ipa_views
 from . import shadowing_views
 from . import playground_views
+from . import practice_views
 from django.http import JsonResponse
 from english import views as english_views
 
@@ -152,6 +153,14 @@ urlpatterns = [
     path("question_attempts/<int:pk>/process/", views.process_question_attempt),  # pk is quiz_attempt_id
     path("question_attempts/<int:pk>/process_timeout/", views.process_timeout),  # pk is quiz_attempt_id
     path("process_live_question_attempt/", views.process_live_question_attempt),  # pk is quiz_attempt_id
+    # Practices: answered until right, each question's tries counted (api/practice_views.py)
+    path("practices/<int:quiz_id>/start/", practice_views.start_practice),
+    path("practice_attempts/<int:pk>/check/", practice_views.check_practice_answer),
+    path("practice_attempts/<int:pk>/finish/", practice_views.finish_practice),
+    path("practice_attempts/", practice_views.list_practice_attempts),
+    path("practice_attempts/<int:pk>/questions/", practice_views.practice_attempt_questions),
+    path("practice_attempts/bulk_delete/", practice_views.delete_practice_attempts),
+    path("quizzes/<int:quiz_id>/copy_as_practice/", practice_views.copy_quiz_as_practice),
     path("start_live_quiz/<int:pk>/", views.start_live_quiz),  # pk is live quiz_id
     path("send_live_question_number/<int:pk>/", views.send_live_question_number),  # pk is live question number
     path("quizzes/<int:quiz_id>/questions/<int:question_number>/", views.get_question_by_number),
