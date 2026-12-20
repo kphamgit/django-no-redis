@@ -60,8 +60,31 @@ class DeletePlaygroundVoicesTests(TestCase):
         keys = [self.key("stu/20261219-101500-123456.wav")]
         res = self.delete(keys)
         self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"deleted": keys, "failed": []})
         objects = s3.return_value.delete_objects.call_args.kwargs["Delete"]["Objects"]
         self.assertEqual(objects, [{"Key": keys[0]}])
+
+    @mock.patch("api.playground_views.get_s3_audio_url", side_effect=lambda key, expires_in: f"https://signed/{key}")
+    @mock.patch("api.playground_views._s3")
+    def test_the_teacher_lists_newest_first(self, s3, signed):
+        from datetime import datetime, timezone as dt_timezone
+        old = self.key("stu/20261218-090000-000000.wav")
+        new = self.key("lan/20261219-090000-000000.wav")
+        s3.return_value.get_paginator.return_value.paginate.return_value = [{"Contents": [
+            {"Key": old, "LastModified": datetime(2026, 12, 18, 9, tzinfo=dt_timezone.utc)},
+            {"Key": new, "LastModified": datetime(2026, 12, 19, 9, tzinfo=dt_timezone.utc)},
+            {"Key": self.key("stray.txt"), "LastModified": datetime(2026, 12, 19, tzinfo=dt_timezone.utc)},
+        ]}]
+        self.client.force_authenticate(self.teacher)
+        res = self.client.get("/api/playground/voices/")
+        self.assertEqual(res.status_code, 200)
+        voices = res.json()["voices"]
+        self.assertEqual([v["key"] for v in voices], [new, old])
+        self.assertEqual(voices[0]["user_name"], "lan")
+        self.assertEqual(voices[0]["audio_url"], f"https://signed/{new}")
+        self.assertTrue(voices[0]["deleted_after"].startswith("2027-01-18"))
+        self.client.force_authenticate(self.student)
+        self.assertEqual(self.client.get("/api/playground/voices/").status_code, 403)
 
     @mock.patch("api.playground_views._s3")
     def test_students_cannot(self, s3):
@@ -87,8 +110,8 @@ class DeleteOldPlaygroundVoicesTests(TestCase):
         from api.playground_views import delete_old_playground_voices
         now = timezone.now()
         s3.return_value.get_paginator.return_value.paginate.return_value = [{"Contents": [
-            {"Key": "old.wav", "LastModified": now - timedelta(days=8)},
-            {"Key": "new.wav", "LastModified": now - timedelta(days=6)},
+            {"Key": "old.wav", "LastModified": now - timedelta(days=31)},
+            {"Key": "new.wav", "LastModified": now - timedelta(days=29)},
         ]}]
         self.assertEqual(delete_old_playground_voices(), 1)
         objects = s3.return_value.delete_objects.call_args.kwargs["Delete"]["Objects"]

@@ -109,6 +109,7 @@ urlpatterns = [
     path("ipa/send/", ipa_views.ipa_send, name="ipa-send"),
     # Playground: a student's recording, passed to the teacher (api/playground_views.py)
     path("playground/voice/", playground_views.playground_voice, name="playground-voice"),
+    path("playground/voices/", playground_views.list_playground_voices, name="playground-voices"),
     path("playground/voice/delete/", playground_views.delete_playground_voices, name="playground-voice-delete"),
     path("ipa/submit/", ipa_views.ipa_submit, name="ipa-submit"),
     path("ipa/results/", ipa_views.ipa_results, name="ipa-results"),

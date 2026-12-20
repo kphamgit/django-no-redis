@@ -7,8 +7,11 @@ POST /api/playground/voice/ (a logged-in user, multipart "audio": the WAV): stor
 only: {content: {url, key, sent_at}, user_name}. The url is a link that works for VOICE_LINK_SECONDS.
 The student is the logged-in user, never something the request says.
 
+GET /api/playground/voices/ (staff only) lists the recordings kept, newest first (teacher app: Students
+Phonics/IPA Recordings → Live Playground Voice Recordings).
+
 POST /api/playground/voice/delete/ (staff only, {"keys": [...]}) deletes recordings; only keys in
-the playground_voices folder are accepted.
+the playground_voices folder are accepted. Returns {deleted: [keys], failed: []}.
 
 Recordings older than VOICE_MAX_AGE are deleted by delete_old_playground_voices(): every so often
 when a recording arrives, and by `python manage.py delete_old_playground_voices` (e.g. Heroku
@@ -30,9 +33,11 @@ from .shadowing_views import _s3
 
 MAX_BYTES = 10 * 1024 * 1024   # a few minutes of 16 kHz mono WAV
 VOICE_LINK_SECONDS = 12 * 3600  # long enough for a lesson
-VOICE_MAX_AGE = timedelta(days=7)
+VOICE_MAX_AGE = timedelta(days=30)
 CLEANUP_EVERY_SECONDS = 6 * 60 * 60
 MAX_DELETE_KEYS = 1000          # what one S3 delete_objects call takes
+VOICES_LIST_LIMIT = 300         # newest recordings listed
+LIST_LINK_SECONDS = 3600        # the list's play links; Refresh gets new ones
 
 
 def voices_prefix():
@@ -87,6 +92,35 @@ def maybe_delete_old_playground_voices():
         print("delete_old_playground_voices failed:", e)
 
 
+@api_view(["GET"])
+def list_playground_voices(request):
+    """Teachers only. {prefix, limit, max_age_days, voices: [{key (the .wav's S3 key), user_name,
+    saved_at, deleted_after (when the cleanup deletes it: saved_at + VOICE_MAX_AGE), audio_url}]},
+    newest first, at most VOICES_LIST_LIMIT."""
+    if not request.user.is_staff:
+        return Response({"error": "Only the teacher can list recordings."}, status=403)
+    s3 = _s3()
+    try:
+        objects = [o for page in s3.get_paginator("list_objects_v2").paginate(
+            Bucket=settings.AWS_STORAGE_BUCKET_NAME, Prefix=voices_prefix())
+            for o in page.get("Contents", []) if is_voice_key(o["Key"])]
+    except Exception as e:
+        print("list_playground_voices: listing failed:", e)
+        return Response({"error": "The recordings couldn't be listed."}, status=502)
+    objects.sort(key=lambda o: o["LastModified"], reverse=True)
+    voices = []
+    for o in objects[:VOICES_LIST_LIMIT]:
+        voices.append({
+            "key": o["Key"],
+            "user_name": o["Key"][len(voices_prefix()):].split("/", 1)[0],
+            "saved_at": o["LastModified"].isoformat(),
+            "deleted_after": (o["LastModified"] + VOICE_MAX_AGE).isoformat(),
+            "audio_url": get_s3_audio_url(o["Key"], expires_in=LIST_LINK_SECONDS),
+        })
+    return Response({"prefix": voices_prefix(), "limit": VOICES_LIST_LIMIT,
+                     "max_age_days": VOICE_MAX_AGE.days, "voices": voices})
+
+
 @api_view(["POST"])
 def delete_playground_voices(request):
     if not request.user.is_staff:
@@ -101,7 +135,7 @@ def delete_playground_voices(request):
     except Exception as e:
         print("delete_playground_voices failed:", e)
         return Response({"error": "Deleting the recordings failed."}, status=502)
-    return Response({"deleted": len(keys)})
+    return Response({"deleted": list(dict.fromkeys(keys)), "failed": []})
 
 
 @api_view(["POST"])
