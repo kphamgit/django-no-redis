@@ -71,7 +71,7 @@ class UnitSerializer(serializers.ModelSerializer):
     #quizzes = QuizSerializer(many=True, read_only=True)
     class Meta:
         model = Unit
-        fields = ["id", "category_id", "name", "unit_number"]
+        fields = ["id", "category_id", "name", "unit_number", "description"]
         #extra_kwargs = {
         #    "units": {"required": False}  # Make the "questions" field optional
         #}

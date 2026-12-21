@@ -74,6 +74,8 @@ class Category(models.Model):
 class Unit(models.Model):
     name = models.CharField(max_length=100)
     unit_number = models.IntegerField()
+    # What the unit covers (teacher app → Units); "" when none.
+    description = models.TextField(blank=True, default="")
     category = models.ForeignKey(Category, on_delete=models.CASCADE, related_name="units", default=1)
     
     def __str__(self):

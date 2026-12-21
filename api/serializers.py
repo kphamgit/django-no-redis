@@ -53,7 +53,7 @@ class UnitWithQuizzesSerializer(serializers.ModelSerializer):
     quizzes = serializers.SerializerMethodField()  # Use a method field to get quizzes in the desired order
     class Meta:
         model = Unit
-        fields = ["id", "category_id", "name", "unit_number", "quizzes"]
+        fields = ["id", "category_id", "name", "unit_number", "description", "quizzes"]
         #extra_kwargs = {
         #    "quizzes": {"required": False}  # Make the "questions" field optional
         #}
