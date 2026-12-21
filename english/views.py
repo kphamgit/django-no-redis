@@ -1077,6 +1077,34 @@ def move_unit(request, pk):
 
 
 @api_view(["POST"])
+@permission_classes([IsAdminUser])
+def move_category(request, pk):
+    """Teacher app → Categories → Move: the category, with all its units (and their quizzes), goes
+    to another level, after that level's last category. Assignments keep their category_id, which
+    doesn't change."""
+    try:
+        category = Category.objects.get(id=pk)
+    except Category.DoesNotExist:
+        return Response({"error": "Category not found."}, status=404)
+    try:
+        level = Level.objects.get(id=request.data.get("new_level_id"))
+    except (Level.DoesNotExist, ValueError, TypeError):
+        return Response({"error": "Choose the level to move the category to."}, status=400)
+    if level.id == category.level_id:
+        return Response({"error": "The category is already in that level."}, status=400)
+    with transaction.atomic():
+        last = Category.objects.filter(level=level).aggregate(m=Max("category_number"))["m"] or 0
+        category.level = level
+        category.category_number = last + 1
+        category.save(update_fields=["level", "category_number"])
+    return Response({
+        "message": f"Category {category.name} moved to {level.name}.",
+        "units": category.units.count(),
+        "category_number": category.category_number,
+    })
+
+
+@api_view(["POST"])
 def assign_quiz(request, pk):
     # print studentNames from request.data
     # studentNames is a string separated by commas, we convert it to a list

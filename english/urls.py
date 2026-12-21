@@ -38,6 +38,7 @@ urlpatterns = [
     # END CREATE views
     
     path("quizzes/<int:pk>/move/", views.move_quiz),
+    path("categories/<int:pk>/move/", views.move_category),  # a category and its units to another level
     path("units/<int:pk>/move/", views.move_unit),  # a unit and its quizzes to another category  # for moving quiz to different category/unit/level
      path("quizzes/<int:pk>/assign/", views.assign_quiz),
      
