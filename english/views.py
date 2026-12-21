@@ -7,7 +7,8 @@ from api.serializers import QuizAttemptSerializer, QuestionAttemptSerializer, Ca
     LevelWithCategoriesSerializer, UnitWithQuizzesSerializer
 from .serializers import UserSerializer, SenseSerializer, ExampleSerializer
 from django.contrib.auth.models import User
-from django.db.models import F
+from django.db import transaction
+from django.db.models import F, Max
 from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny, IsAdminUser
@@ -1046,6 +1047,35 @@ def move_quiz(request, pk):
             "error": "Unit not found for the given new_unit_id."
         }, status=404)
         
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+def move_unit(request, pk):
+    """Teacher app → Units → Move: the unit, with all its quizzes, goes to another category, after
+    that category's last unit. The quizzes' assignments get the new category too (the student app
+    opens an assignment at /categories/<category_id>/...)."""
+    try:
+        unit = Unit.objects.get(id=pk)
+    except Unit.DoesNotExist:
+        return Response({"error": "Unit not found."}, status=404)
+    try:
+        category = Category.objects.get(id=request.data.get("new_category_id"))
+    except (Category.DoesNotExist, ValueError, TypeError):
+        return Response({"error": "Choose the category to move the unit to."}, status=400)
+    if category.id == unit.category_id:
+        return Response({"error": "The unit is already in that category."}, status=400)
+    with transaction.atomic():
+        last = Unit.objects.filter(category=category).aggregate(m=Max("unit_number"))["m"] or 0
+        unit.category = category
+        unit.unit_number = last + 1
+        unit.save(update_fields=["category", "unit_number"])
+        Assignment.objects.filter(quiz__unit=unit).update(category_id=category.id)
+    return Response({
+        "message": f"Unit {unit.name} moved to {category.name}.",
+        "quizzes": unit.quizzes.count(),
+        "unit_number": unit.unit_number,
+    })
+
+
 @api_view(["POST"])
 def assign_quiz(request, pk):
     # print studentNames from request.data
