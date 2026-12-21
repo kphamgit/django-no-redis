@@ -1024,29 +1024,33 @@ class ItemDeleteView(generics.DestroyAPIView):
             instance.delete()
 
 @api_view(["POST"])
+@permission_classes([IsAdminUser])
 def move_quiz(request, pk):
+    """Teacher app → Quizzes → Move: the quiz, with its questions, goes to another unit, after that
+    unit's last quiz. Its assignments get the new unit's category (the student app opens an
+    assignment at /categories/<category_id>/...)."""
     try:
         quiz = Quiz.objects.get(id=pk)
-        new_unit_id = request.data.get('new_unit_id', None)
-        if new_unit_id is None:
-            return Response({
-                "error": "new_unit_id is required in the request data."
-            }, status=400)
-        new_unit = Unit.objects.get(id=new_unit_id)
-        quiz.unit = new_unit
-        quiz.save()
-        return Response({
-            "message": f"Quiz {quiz.name} moved to unit {new_unit.name} successfully."
-        })
     except Quiz.DoesNotExist:
-        return Response({
-            "error": "Quiz not found for the given quiz_id."
-        }, status=404)
-    except Unit.DoesNotExist:
-        return Response({
-            "error": "Unit not found for the given new_unit_id."
-        }, status=404)
-        
+        return Response({"error": "Quiz not found."}, status=404)
+    try:
+        unit = Unit.objects.select_related("category").get(id=request.data.get("new_unit_id"))
+    except (Unit.DoesNotExist, ValueError, TypeError):
+        return Response({"error": "Choose the unit to move the quiz to."}, status=400)
+    if unit.id == quiz.unit_id:
+        return Response({"error": "The quiz is already in that unit."}, status=400)
+    with transaction.atomic():
+        last = Quiz.objects.filter(unit=unit).aggregate(m=Max("quiz_number"))["m"] or 0
+        quiz.unit = unit
+        quiz.quiz_number = last + 1
+        quiz.save(update_fields=["unit", "quiz_number"])
+        Assignment.objects.filter(quiz=quiz).update(category_id=unit.category_id)
+    return Response({
+        "message": f"Quiz {quiz.name} moved to {unit.name}.",
+        "quiz_number": quiz.quiz_number,
+    })
+
+
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
 def move_unit(request, pk):
