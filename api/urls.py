@@ -5,6 +5,7 @@ from . import ipa_views
 from . import shadowing_views
 from . import playground_views
 from . import practice_views
+from . import azure_pronunciation_views
 from django.http import JsonResponse
 from english import views as english_views
 
@@ -119,6 +120,10 @@ urlpatterns = [
     path("ipa/judge_live_take/", ipa_views.ipa_judge_live_take, name="ipa-judge-live-take"),
     path("ipa/delete_live_takes/", ipa_views.ipa_delete_live_takes, name="ipa-delete-live-takes"),
     path("ipa/save_test/", ipa_views.ipa_save_test, name="ipa-save-test"),
+
+    # Azure Speech Pronunciation Assessment (teacher evaluation tab)
+    path("azure-pronunciation/status/", azure_pronunciation_views.azure_pronunciation_status, name="azure-pronunciation-status"),
+    path("azure-pronunciation/assess/", azure_pronunciation_views.azure_pronunciation_assess, name="azure-pronunciation-assess"),
   
     #Microsoft Azure Text-to-Speech
     path("create-azure-audio/", views.create_azure_audio, name="create-azure-audio"),
