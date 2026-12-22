@@ -53,6 +53,7 @@ urlpatterns = [
     
     # clone views
     path("questions/<int:pk>/clone", views.QuestionCloneView.as_view(), name="question-clone"),
+    path("quizzes/<int:pk>/clone", views.clone_quiz, name="quiz-clone"),
     
     # EDIT views
     path("levels/<int:pk>/edit", views.LevelEditView.as_view(), name="level-edit"),

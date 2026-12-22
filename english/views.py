@@ -649,6 +649,45 @@ class QuestionCloneView(generics.CreateAPIView):
 
     
 
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+def clone_quiz(request, pk):
+    """Teacher app → Quizzes → Clone: a copy of the quiz named "<name> (copy)", right after it in its
+    unit (the later quizzes move down one), with copies of its video segments and questions (the
+    questions keep pointing at the copied segments, and share their audio). Attempts and
+    assignments are not copied."""
+    try:
+        original = Quiz.objects.get(id=pk)
+    except Quiz.DoesNotExist:
+        return Response({"error": "Quiz not found."}, status=404)
+    with transaction.atomic():
+        Quiz.objects.filter(unit_id=original.unit_id, quiz_number__gt=original.quiz_number) \
+            .update(quiz_number=F("quiz_number") + 1)
+        clone = Quiz.objects.get(id=pk)
+        clone.pk = None
+        clone.name = f"{original.name} (copy)"[:100]
+        clone.quiz_number = original.quiz_number + 1
+        clone.save()
+        segment_ids = {}
+        for segment in original.video_segments.order_by("id"):
+            old_id = segment.id
+            segment.pk = None
+            segment.quiz = clone
+            segment.save()
+            segment_ids[old_id] = segment.id
+        for question in original.questions.order_by("question_number", "id"):
+            question.pk = None
+            question.quiz = clone
+            question.video_segment_id = segment_ids.get(question.video_segment_id)
+            question.save()
+    return Response({
+        "id": clone.id,
+        "name": clone.name,
+        "quiz_number": clone.quiz_number,
+        "questions": clone.questions.count(),
+    }, status=201)
+
+
 class QuestionEditView(generics.RetrieveUpdateAPIView):
     serializer_class = QuestionSerializer
     permission_classes = [IsAuthenticated]
