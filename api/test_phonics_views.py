@@ -204,8 +204,10 @@ class PhonicsSendTests(SimpleTestCase):
         self.assertEqual(res.status_code, 200)
         body = json.loads(res.content)
         self.assertEqual(body["letters"], ["b", "sh", "th"])
-        self.assertEqual(body["voices"], ["voiced_english"] * 3)
+        # sh and th are voiceless as typed (a voiced th is typed "TH").
+        self.assertEqual(body["voices"], ["voiced_english", "voiceless", "voiceless"])
         self.assertFalse(body["show_letters"])  # hidden unless asked
+        self.assertFalse(body["normalize"])  # raw takes unless asked
         self.assertEqual(body["voice"], "voiced_english")
         channel, raw = r_conn.publish.call_args.args
         self.assertEqual(channel, "notifications")
@@ -213,6 +215,12 @@ class PhonicsSendTests(SimpleTestCase):
         self.assertEqual(message["message_type"], "phonics_prompt")
         self.assertEqual(message["user_name"], "teacher")
         self.assertEqual(message["content"], body)
+
+    def test_normalize_is_sent_to_the_students(self):
+        with patch.object(phonics_views.settings, "R_CONN", MagicMock(), create=True):
+            res = self._post({"letters": "z, z, is", "voice": "voiced_english", "normalize": "true"}, self.teacher)
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(json.loads(res.content)["normalize"])
 
     def test_video_url_sends_the_youtube_id(self):
         links = [
@@ -283,6 +291,9 @@ class PhonicsSendTests(SimpleTestCase):
                 {"letters": "s, s", "voice": "voiceless"},       # voiceless-only mode removed; use s-
                 {"letters": "z, b-", "voice": "voiced_english"},  # b isn't voiceless
                 {"letters": "is", "voice": "voiced_vietnamese"},  # words: English only
+                {"letters": "t, b", "voice": "voiced_vietnamese"},  # Vietnamese: typed as said, "tờ"
+                {"letters": "tờ", "voice": "voiced_vietnamese"},    # a letter alone
+                {"letters": "missờ, tờ", "voice": "voiced_vietnamese"},  # not a letter
                 {"letters": "s--"},
                 {"letters": "z z is", "voice": "voiced_english"},       # no commas
                 {"letters": "s"},                                        # a letter alone
@@ -291,6 +302,16 @@ class PhonicsSendTests(SimpleTestCase):
             ):
                 self.assertEqual(self._post(data, self.teacher).status_code, 400, data)
         r_conn.publish.assert_not_called()
+
+    def test_vietnamese_letters_as_said(self):
+        # "tờ" is the letter t, clipped to the schwa; normalize is kept for the students' takes.
+        with patch.object(phonics_views.settings, "R_CONN", MagicMock(), create=True):
+            res = self._post({"letters": "tờ, Đờ, chờ", "voice": "voiced_vietnamese", "normalize": "true"}, self.teacher)
+        self.assertEqual(res.status_code, 200, res.content)
+        body = json.loads(res.content)
+        self.assertEqual(body["letters"], ["t", "đ", "ch"])
+        self.assertEqual(body["voices"], ["vietnamese_clipped"] * 3)
+        self.assertEqual((body["voice"], body["normalize"]), ("voiced_vietnamese", True))
 
     def test_marker_makes_one_item_voiceless(self):
         with patch.object(phonics_views.settings, "R_CONN", MagicMock(), create=True):

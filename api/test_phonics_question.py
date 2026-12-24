@@ -87,6 +87,21 @@ class PhonicsQuestionTests(TestCase):
         self.assertEqual(self.client.patch(url, {"hint": "buzz"}, format="json").status_code, 200)
         self.assertEqual(self.create(format="3", content="a/b1").status_code, 201)  # only a Phonics one is checked
 
+    def test_two_target_sounds(self):
+        # Saved tidied up, sent to PhonicsAnalyser as is; a third sound is refused.
+        res = self.create(content="bus, buzz, bus", answer_key="bus, buzz, bus",
+                          scoring_options={"target_sound": " s, z, s", "listen_first": True})
+        self.assertEqual(res.status_code, 201, res.content)
+        question = Question.objects.get()
+        self.assertEqual(question.scoring_options["target_sound"], "s,z")
+        response, call = self.assess(reply(200, {"passed": False, "items": [], "feedback": []}))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(call.call_args.kwargs["data"], {"target": "bus, buzz, bus", "target_sound": "s,z"})
+        res = self.client.patch(f"/english/questions/{question.id}/",
+                                {"scoring_options": {"target_sound": "s,z,b"}}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("At most 2 target sounds", json.dumps(res.json()))
+
     def test_take_counts_once(self):
         self.create()
         response, call = self.assess(reply(200, {"passed": True, "items": [], "feedback": []}))

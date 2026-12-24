@@ -40,8 +40,16 @@ class QuestionSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         # A Phonics question (15) is scored by its content, so it must be readable ("z, z, is").
-        from api.phonics_views import PHONICS_QUESTION_FORMAT, question_target
+        from api.phonics_views import PHONICS_QUESTION_FORMAT, question_target, target_sound_list
         format = attrs.get("format", getattr(self.instance, "format", None))
+        # Its target sound(s), tidied up: "s, z" is saved as "s,z"; at most two.
+        if format == PHONICS_QUESTION_FORMAT and isinstance(attrs.get("scoring_options"), dict) \
+                and "target_sound" in attrs["scoring_options"]:
+            try:
+                sounds = target_sound_list(attrs["scoring_options"]["target_sound"])
+            except ValueError as e:
+                raise serializers.ValidationError({"error": str(e)})
+            attrs["scoring_options"] = {**attrs["scoring_options"], "target_sound": ",".join(sounds)}
         if format == PHONICS_QUESTION_FORMAT and ("content" in attrs or self.instance is None):
             try:
                 question_target(attrs.get("content"))

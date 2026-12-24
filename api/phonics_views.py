@@ -12,6 +12,8 @@ Endpoints:
                                   - "word_drill"       -> /api/v1/phonics/score-word-drill
                                   - "voiceless"        -> /api/v1/phonics/score-voiceless
                                   - "voiceless_repeat" -> /api/v1/phonics/score-voiceless-repeat
+                                  - "viet_clipped"     -> /api/v1/phonics/score-viet-clipped
+                                    (Vietnamese letters clipped to a schwa, "t, t, b")
   GET  /api/phonics/pronounce/  Reference pronunciation audio (cached in memory per target/mode)
   GET  /api/phonics/phonemes/   Target IPA + plain-English hints preview
   GET  /api/phonics/videos/     Teacher only: single-letter coaching video URL map (from videos.json)
@@ -58,11 +60,13 @@ _DRILL_ENDPOINTS = {
     "word_drill": "/api/v1/phonics/score-word-drill",
     "voiceless": "/api/v1/phonics/score-voiceless",
     "voiceless_repeat": "/api/v1/phonics/score-voiceless-repeat",
+    # Vietnamese letters clipped to a schwa ("tờ, bờ" sent as "t, b"): letters/viet/clipped_to_schwa/.
+    "viet_clipped": "/api/v1/phonics/score-viet-clipped",
     # A sent exercise with a target sound: scored as a Phonics quiz question (question_as_drill).
     "question": "/api/v1/phonics/score-question",
 }
 _VALID_SINGLE_MODES = {"auto", "letter", "word", "letter_name"}
-_VALID_PRONOUNCE_MODES = _VALID_SINGLE_MODES | {"voiceless", "viet"}
+_VALID_PRONOUNCE_MODES = _VALID_SINGLE_MODES | {"voiceless", "viet", "viet_clipped"}
 
 # Bounded in-memory LRU cache for reference clips (a-z + 9 voiceless sounds + common words),
 # revalidated against VoiceAnalyzer via HTTP ETag / If-None-Match (304 Not Modified) so
@@ -229,6 +233,18 @@ def question_as_drill(result):
                 "counts": bool(it.get("counts")),
                 "passed": bool(it.get("passed")),
                 "heard_phonemes": it.get("heard_phonemes") or [],
+                # The target sound's verdict and what was heard for it ("s" for a devoiced /z/,
+                # "" dropped, None not judged): PhonicsAnalyser's question_scorer.
+                "target_status": it.get("target_status"),
+                "target_heard": it.get("target_heard"),
+                # The speech model's own guess, when it heard a different sound altogether: a hint.
+                "model_heard": it.get("model_heard"),
+                # Where the target sound is in the recording, [start, end] ms: for the waveform.
+                "target_span_ms": _span(it.get("target_span_ms")),
+                # With two target sounds ("s,z"): the word's own, which the fields above are about,
+                # and each of its target sounds (a word may have both).
+                "target_sound": it.get("target_sound"),
+                "targets": _targets(it.get("targets")),
                 "start_ms": it.get("start_ms") or 0,
                 "end_ms": it.get("end_ms") or 0,
                 "feedback": [it["tip"]] if it.get("tip") else [],
@@ -446,7 +462,8 @@ def _s3():
 
 
 # How the sent sounds are voiced (the teacher's dropdown choice in the Phonics tab).
-# Individual items can still be made voiceless with a trailing "-" (e.g. "s-, s-, miss").
+# In English the voiceless letters (_AUTO_VOICELESS: s, t, sh, th...) are voiceless as typed; "TH" is
+# a voiced th. A trailing "-" still makes an item voiceless (older strings like "s-, s-, miss").
 _SEND_VOICES = {"voiced_english", "voiced_vietnamese"}
 # At most this many letters and words in a live send or a Phonics question: fewer pauses to find
 # in one recording, so fewer items scored against the wrong stretch (PhonicsAnalyser allows 12).
@@ -456,12 +473,22 @@ _SEND_MAX_ITEM_LENGTH = 16
 VOICELESS_MARKER = "-"
 # An item: letters (any script, so PhonicsAnalyser's custom sounds like "sờ-v" from
 # assets/phonics/words/custom_phonemes.json work), hyphens only between letters, then the
-# optional voiceless marker. "sờ-v" is one custom sound; "s-" is a voiceless s.
-_SEND_ITEM = re.compile(r"((?:[^\W\d_]+)(?:-[^\W\d_]+)*)(-?)")
+# optional voiceless marker. "sờ-v" is one custom sound; "s-" is a voiceless s. An apostrophe
+# between letters makes a contraction ("he's"), played from PhonicsAnalyser's assets/phonics/contractions/.
+_SEND_ITEM = re.compile(r"((?:[^\W\d_]+)(?:[-'][^\W\d_]+)*)(-?)")
 # What PhonicsAnalyser can play/score, by voicing. Keep in step with PhonicsAnalyser's
 # voiceless_metrics.VOICELESS_TARGET_PHONEMES and phonetics.DIGRAPH_PHONEMES.
 _VOICELESS_SOUNDS = {"p", "t", "c", "k", "ck", "ch", "f", "ph", "s", "sh", "th", "h"}
 _DIGRAPHS = {"ch", "sh", "th", "ng", "wh", "ph", "ck", "qu"}
+# English Phonics: the voiceless letters and digraphs are voiceless as typed, "s" and "th"
+# included ("s, s, miss"). A voiced s is typed "z"; a voiced th (as in "this") is typed "TH", in
+# capitals. The "-" marker is still read, but no longer needed. Keep in step with the frontend's
+# phonicsPrompt.ts AUTO_VOICELESS / VOICED_TH.
+_AUTO_VOICELESS = set(_VOICELESS_SOUNDS)
+_VOICED_TH = "TH"
+# Vietnamese Phonics: each letter is typed as it is said, with this schwa ("tờ"); it isn't part of
+# the item ("t"). Keep in step with the frontend's phonicsPrompt.ts VIET_SCHWA.
+VIET_SCHWA = "ờ"
 
 
 _YOUTUBE_ID = re.compile(r"[A-Za-z0-9_-]{11}")
@@ -501,8 +528,9 @@ def _send_item_error(item: str, voice: str) -> str | None:
             f'"{item}" can\'t be voiceless: only {", ".join(sorted(_VOICELESS_SOUNDS))} are. '
             f"Words only work with Standard (letters & words)."
         )
-    if voice == "voiced_vietnamese" and not _is_letter_or_digraph(item):
-        return f'"{item}" can\'t be sent as Vietnamese: words only work with Standard (letters & words).'
+    if voice in ("voiced_vietnamese", "vietnamese_clipped") and not _is_letter_or_digraph(item):
+        return (f'"{item}{VIET_SCHWA if voice == "vietnamese_clipped" else ""}" can\'t be sent as Vietnamese: '
+                'type a Vietnamese letter as it is said, e.g. "tờ, bờ, chờ".')
     return None
 
 
@@ -524,14 +552,27 @@ def parse_items(text: str, voice: str) -> list[tuple[str, str]]:
     items = []
     for token in tokens:
         # NFC: a Vietnamese keyboard may send "ờ" decomposed; PhonicsAnalyser's lexicon keys are NFC.
-        match = _SEND_ITEM.fullmatch(unicodedata.normalize("NFC", token))
+        match = _SEND_ITEM.fullmatch(unicodedata.normalize("NFC", token).replace("’", "'"))
         if not match or len(match.group(1)) > _SEND_MAX_ITEM_LENGTH:
             raise ValueError(
                 f'"{token}": use letters only (a custom sound may have a "-" inside, e.g. sờ-v), '
                 'with an optional "-" at the end for voiceless (e.g. s-).'
             )
         item = match.group(1).lower()
-        item_voice = "voiceless" if match.group(2) else voice
+        marked = bool(match.group(2))
+        # Vietnamese Phonics: a letter as it is said, "tờ" -> "t", played and scored clipped to
+        # the schwa (letters/viet/clipped_to_schwa/t.wav), as the frontend's parsePhonicsString.
+        if voice == "voiced_vietnamese":
+            if marked or not item.endswith(VIET_SCHWA) or len(item) == len(VIET_SCHWA):
+                raise ValueError(f'"{token}": type a Vietnamese letter as it is said, e.g. "tờ, bờ, chờ".')
+            item = item[: -len(VIET_SCHWA)]
+            error = _send_item_error(item, "vietnamese_clipped")
+            if error:
+                raise ValueError(error)
+            items.append((item, "vietnamese_clipped"))
+            continue
+        auto_voiceless = voice == "voiced_english" and item in _AUTO_VOICELESS and match.group(1) != _VOICED_TH
+        item_voice = "voiceless" if marked or auto_voiceless else voice
         error = _send_item_error(item, item_voice)
         if error:
             raise ValueError(error)
@@ -554,13 +595,16 @@ def phonics_send(request):
         Play button (default: hidden, a listening exercise)
       - video_url (str, optional): a YouTube link (e.g. an unlisted coaching video); the students
         get its video ID and watch it in the app's YouTube player
-      - target_sound (str, optional): an IPA consonant of the words ("z" in "ease, ease, easy"), for
-        Standard (letters & words) only. The students' takes are then scored as a Phonics quiz
-        question: only the words with the sound count, and only it decides (drill "question" of
-        phonics_attempt). Refused (400) when none of the words has it.
+      - normalize ("true"/"false", optional): the students' takes are raised to full volume before
+        they're scored (default: off, raw takes)
+      - target_sound (str, optional): an IPA consonant of the words ("z" in "ease, ease, easy"), or
+        two, comma-separated ("s,z" in "bus, buzz, bus"), for Standard (letters & words) only. The
+        students' takes are then scored as a Phonics quiz question: only the words with a target
+        sound count, and only it decides (drill "question" of phonics_attempt). Refused (400) when
+        none of the words has one of them.
 
     Publishes a "phonics_prompt" message (the ws-server broadcasts it). Returns
-    {phonics_id, letters, voices, voice, show_letters, video_id, target_sound}: the items without
+    {phonics_id, letters, voices, voice, show_letters, video_id, target_sound, normalize}: the items without
     the marker (lower case), each item's voicing, the dropdown's, whether the students see the
     items, the YouTube video ID (None without a video) and the target sound (None without one)."""
     if not request.user.is_staff:
@@ -577,21 +621,27 @@ def phonics_send(request):
         return JsonResponse({"error": str(e)}, status=400)
     # One item alone must be a word: a single letter or digraph is sent at least twice ("s, s").
     if len(items) == 1 and _is_letter_or_digraph(items[0][0]):
+        only = items[0][0] + (VIET_SCHWA if items[0][1] == "vietnamese_clipped" else "")
         return JsonResponse(
-            {"error": f'"{items[0][0]}": a letter can\'t be sent alone. Send it twice ("{items[0][0]}, {items[0][0]}") or send a word.'},
+            {"error": f'"{only}": a letter can\'t be sent alone. Send it twice ("{only}, {only}") or send a word.'},
             status=400,
         )
     letters = [item for item, _ in items]
     voices = [item_voice for _, item_voice in items]
 
-    target_sound = str(request.data.get("target_sound") or "").strip() or None
+    try:
+        sounds = target_sound_list(request.data.get("target_sound"))
+    except ValueError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    target_sound = ",".join(sounds) or None
     if target_sound:
-        error = _send_target_sound_error(request.data.get("letters"), voice, target_sound)
+        error = _send_target_sound_error(request.data.get("letters"), voice, sounds)
         if error:
             return error
 
     phonics_id = uuid.uuid4().hex[:12]
     show_letters = str(request.data.get("show_letters") or "").strip().lower() in ("1", "true", "yes", "on")
+    normalize = str(request.data.get("normalize") or "").strip().lower() in ("1", "true", "yes", "on")
     video_url = str(request.data.get("video_url") or "").strip()
     video_id = None
     if video_url:
@@ -603,7 +653,7 @@ def phonics_send(request):
             )
     content = {
         "phonics_id": phonics_id, "letters": letters, "voices": voices, "voice": voice, "show_letters": show_letters,
-        "video_id": video_id, "target_sound": target_sound,
+        "video_id": video_id, "target_sound": target_sound, "normalize": normalize,
     }
     # Kept so the students can hand in takes and the teacher's panel can show them after a reload.
     exercise = {**content, "sent_at": timezone.now().isoformat()}
@@ -617,9 +667,21 @@ def phonics_send(request):
     return JsonResponse(content)
 
 
-def _send_target_sound_error(letters, voice, target_sound):
-    """Why a send can't have this target sound (a 400 response), or None: the items are scored as a
-    quiz question, so as there, English voicing, at least one word, and a word with the sound."""
+MAX_TARGET_SOUNDS = 2  # as PhonicsAnalyser's question_scorer
+
+
+def target_sound_list(value):
+    """ "s, z" -> ["s", "z"] (duplicates dropped); "" or None -> []. Raises ValueError for more than
+    MAX_TARGET_SOUNDS. Used for a send and a Phonics question's scoring_options."""
+    sounds = list(dict.fromkeys(t.strip() for t in str(value or "").split(",") if t.strip()))
+    if len(sounds) > MAX_TARGET_SOUNDS:
+        raise ValueError(f"At most {MAX_TARGET_SOUNDS} target sounds.")
+    return sounds
+
+
+def _send_target_sound_error(letters, voice, sounds):
+    """Why a send can't have these target sounds (a 400 response), or None: the items are scored as
+    a quiz question, so as there, English voicing, at least one word, and a word with each sound."""
     if voice != "voiced_english":
         return JsonResponse({"error": "A target sound needs “Standard (letters & words)”."}, status=400)
     try:
@@ -630,8 +692,9 @@ def _send_target_sound_error(letters, voice, target_sound):
     if error:
         return error
     consonants = {str(s.get("ipa")) for s in body.get("sounds") or [] if isinstance(s, dict) and not s.get("vowel")}
-    if target_sound not in consonants:
-        return JsonResponse({"error": f"None of the words has the sound /{target_sound}/."}, status=400)
+    for sound in sounds:
+        if sound not in consonants:
+            return JsonResponse({"error": f"None of the words has the sound /{sound}/."}, status=400)
     return None
 
 
@@ -641,6 +704,30 @@ def _number(value):
     except (TypeError, ValueError):
         return None
     return n if 0 <= n <= 100 else None
+
+
+def _targets(value):
+    """A word's verdict per target sound, as PhonicsAnalyser gives it, the fields checked."""
+    out = []
+    for t in value if isinstance(value, list) else []:
+        if isinstance(t, dict) and isinstance(t.get("sound"), str):
+            out.append({
+                "sound": t["sound"][:8],
+                "passed": bool(t.get("passed")),
+                "status": t.get("status") if isinstance(t.get("status"), str) else None,
+                "heard": t["heard"][:8] if isinstance(t.get("heard"), str) else None,
+                "model_heard": t["model_heard"][:8] if isinstance(t.get("model_heard"), str) else None,
+                "span_ms": _span(t.get("span_ms")),
+            })
+    return out
+
+
+def _span(value):
+    """[start, end] ms from PhonicsAnalyser, or None."""
+    if (isinstance(value, list) and len(value) == 2 and all(isinstance(v, (int, float)) for v in value)
+            and 0 <= value[0] < value[1]):
+        return [int(value[0]), int(value[1])]
+    return None
 
 
 def _score_summary(raw):
@@ -668,6 +755,12 @@ def _score_summary(raw):
                 # (False: practice), and the question's own pass/fail. Missing for the drills.
                 **({"counts": bool(o["counts"])} if isinstance(o.get("counts"), bool) else {}),
                 **({"passed": bool(o["passed"])} if isinstance(o.get("passed"), bool) else {}),
+                # What was heard for the target sound: the target, its voiceless partner, or ""
+                # (dropped). Missing when PhonicsAnalyser didn't say (older takes, practice items).
+                **({"target_heard": str(o["target_heard"])[:8]} if isinstance(o.get("target_heard"), str) else {}),
+                **({"model_heard": str(o["model_heard"])[:8]} if isinstance(o.get("model_heard"), str) and o["model_heard"] else {}),
+                # The word's own target sound, when the take had two ("s,z").
+                **({"target_sound": str(o["target_sound"])[:8]} if isinstance(o.get("target_sound"), str) and o["target_sound"] else {}),
             }
             for o in occurrences[:12]
             if isinstance(o, dict)
@@ -720,7 +813,7 @@ def phonics_submit(request):
     # upload is only logged: the student's take still counts.
     try:
         record = {**take, "exercise": {k: exercise.get(k)
-                                       for k in ("letters", "voices", "voice", "show_letters", "target_sound")}}
+                                       for k in ("letters", "voices", "voice", "show_letters", "target_sound", "normalize")}}
         _s3().put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key[:-len(".wav")] + ".json",
                          Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
                          ContentType="application/json")
@@ -772,8 +865,9 @@ def phonics_recording(request):
 # ---- A Phonics question (format 15) in a quiz ----
 # Its content is the items ("z, z, is", "s-, s-, miss"), English voicing. Only the words are scored;
 # letters are practice. scoring_options:
-#   target_sound: the IPA consonant that decides; DEFAULT_TARGET_SOUND when it's "" or missing (the
-#     teacher app always sets one; PhonicsAnalyser can also score without, every word by its score);
+#   target_sound: the IPA consonant that decides, or two ("s,z": each word is checked for its own,
+#     and every scored word must pass); DEFAULT_TARGET_SOUND when it's "" or missing (the teacher
+#     app always sets one; PhonicsAnalyser can also score without, every word by its score);
 #   listen_first: whether the student gets a Play button (missing = yes).
 # PhonicsAnalyser decides pass or fail (its question_scorer.py); the points are all or nothing.
 

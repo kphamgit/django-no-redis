@@ -239,7 +239,8 @@ def ipa_send(request):
     Optional target_sound: one sound of the items (a vowel or a consonant, as the preview spells it,
     e.g. "iː" in "shɪp, sheep"). The students' takes are then judged on that sound only, and items
     without it are practice (PhonicsAnalyser's ipa_scorer.focus_on_target_sound). Refused (400)
-    when none of the items has it."""
+    when none of the items has it. Optional normalize ("true"/"false"): the students' takes are raised
+    to full volume before they're scored."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
     raw_target = unicodedata.normalize("NFC", str(request.data.get("target") or "").strip())
@@ -286,6 +287,8 @@ def ipa_send(request):
             return JsonResponse({"error": f"None of the {label} has the sound /{target_sound}/."}, status=400)
 
     show_ipa = str(request.data.get("show_ipa") or "true").strip().lower() in ("1", "true", "yes", "on")
+    # The students' takes are raised to full volume before they're scored (default: raw takes).
+    normalize = str(request.data.get("normalize") or "").strip().lower() in ("1", "true", "yes", "on")
     video_url = str(request.data.get("video_url") or "").strip()
     video_id = None
     if video_url:
@@ -305,6 +308,7 @@ def ipa_send(request):
         "show_ipa": show_ipa,
         "video_id": video_id,
         "target_sound": target_sound,
+        "normalize": normalize,
     }
     exercise = {**content, "sent_at": timezone.now().isoformat()}
     settings.R_CONN.set(_ipa_exercise_key(ipa_id), json.dumps(exercise), ex=EXERCISE_TTL_SECONDS)
@@ -358,7 +362,7 @@ def ipa_submit(request):
     # The take with what was sent, next to the recording (<user>_attempt<n>.json), for the teacher
     # app's Live IPA Recordings after Redis has dropped it. A failed upload is only logged.
     try:
-        record = {**take, "exercise": {k: exercise.get(k) for k in ("items", "show_ipa", "target_sound")}}
+        record = {**take, "exercise": {k: exercise.get(k) for k in ("items", "show_ipa", "target_sound", "normalize")}}
         _s3().put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key[:-len(".wav")] + ".json",
                          Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
                          ContentType="application/json")

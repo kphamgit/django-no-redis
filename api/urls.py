@@ -124,6 +124,10 @@ urlpatterns = [
     # Azure Speech Pronunciation Assessment (teacher evaluation tab)
     path("azure-pronunciation/status/", azure_pronunciation_views.azure_pronunciation_status, name="azure-pronunciation-status"),
     path("azure-pronunciation/assess/", azure_pronunciation_views.azure_pronunciation_assess, name="azure-pronunciation-assess"),
+    path("azure-pronunciation/send/", azure_pronunciation_views.azure_pronunciation_send, name="azure-pronunciation-send"),
+    path("azure-pronunciation/submit/", azure_pronunciation_views.azure_pronunciation_submit, name="azure-pronunciation-submit"),
+    path("azure-pronunciation/results/", azure_pronunciation_views.azure_pronunciation_results, name="azure-pronunciation-results"),
+    path("azure-pronunciation/recording/", azure_pronunciation_views.azure_pronunciation_recording, name="azure-pronunciation-recording"),
   
     #Microsoft Azure Text-to-Speech
     path("create-azure-audio/", views.create_azure_audio, name="create-azure-audio"),

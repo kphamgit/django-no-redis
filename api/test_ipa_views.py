@@ -62,6 +62,7 @@ class IpaViewsTests(SimpleTestCase):
         self.assertEqual(body["items"], ["neɪshần"])
         self.assertEqual(body["canonical_items"], ["nˈeɪʃən"])
         self.assertTrue(body["show_ipa"])
+        self.assertFalse(body["normalize"])  # raw takes unless asked
         self.assertEqual(self.redis.published[-1][1]["message_type"], "ipa_prompt")
 
         # Student submits take & teacher loads results

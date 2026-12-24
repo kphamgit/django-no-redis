@@ -80,7 +80,7 @@ class PhonicsTargetSoundTests(SimpleTestCase):
             ({"letters": "z, z, ease", "voice": "voiced_english", "target_sound": "s"}, "None of the words has the sound /s/"),
             ({"letters": "z, z, ease", "voice": "voiced_english", "target_sound": "iː"}, "/iː/"),  # vowels: not for Phonics
             ({"letters": "s, s, s", "voice": "voiced_english", "target_sound": "s"}, "Add at least one word"),
-            ({"letters": "s, s", "voice": "voiced_vietnamese", "target_sound": "s"}, "Standard (letters & words)"),
+            ({"letters": "sờ, sờ", "voice": "voiced_vietnamese", "target_sound": "s"}, "Standard (letters & words)"),
         ]
         for data, message in cases:
             with self.subTest(data=data):
@@ -88,6 +88,33 @@ class PhonicsTargetSoundTests(SimpleTestCase):
                 self.assertEqual(res.status_code, 400)
                 self.assertIn(message, json.loads(res.content)["error"])
         self.assertEqual(self.redis.published, [])
+
+    @patch("api.phonics_views.requests.request")
+    def test_send_takes_two_target_sounds(self, mock_request):
+        mock_request.return_value = _fake_response(200, json_data={"sounds": [
+            {"ipa": "b", "items": ["bus", "buzz"]}, {"ipa": "s", "items": ["bus"]}, {"ipa": "z", "items": ["buzz"]}]})
+        res = self._send({"letters": "bus, buzz, bus", "voice": "voiced_english", "target_sound": " s , z "})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(json.loads(res.content)["target_sound"], "s,z")
+        self.assertEqual(self.redis.published[-1][1]["content"]["target_sound"], "s,z")
+        for sounds, message in (("s,z,b", "At most 2"), ("s,ʃ", "/ʃ/")):
+            with self.subTest(sounds=sounds):
+                res = self._send({"letters": "bus, buzz, bus", "voice": "voiced_english", "target_sound": sounds})
+                self.assertEqual(res.status_code, 400)
+                self.assertIn(message, json.loads(res.content)["error"])
+
+    def test_each_word_keeps_its_own_target_sound(self):
+        result = {**QUESTION_RESULT, "target_sound": "s,z", "items": [
+            {**QUESTION_RESULT["items"][2], "target": "buzz", "target_sound": "z", "target_heard": "s",
+             "targets": [{"sound": "z", "passed": False, "status": "devoiced", "heard": "s", "model_heard": None,
+                          "span_ms": [1300, 1600]}, {"bad": 1}]},
+        ]}
+        occ = phonics_views.question_as_drill(result)["occurrences"][0]
+        self.assertEqual(occ["target_sound"], "z")
+        self.assertEqual(occ["targets"], [{"sound": "z", "passed": False, "status": "devoiced", "heard": "s",
+                                           "model_heard": None, "span_ms": [1300, 1600]}])
+        summary = phonics_views._score_summary(json.dumps(phonics_views.question_as_drill(result)))
+        self.assertEqual((summary["target_sound"], summary["sounds"][0]["target_sound"]), ("s,z", "z"))
 
     @patch("api.phonics_views.requests.post")
     def test_a_take_is_scored_as_a_question_and_summarised_with_pass_fail(self, mock_post):
@@ -130,6 +157,27 @@ class PhonicsTargetSoundTests(SimpleTestCase):
         summary = phonics_views._score_summary(json.dumps(drill))
         self.assertNotIn("target_sound", summary)
         self.assertEqual(summary["sounds"], [{"target": "s", "score": 80.0, "grade": "Good", "missing": False}])
+
+    def test_the_summary_keeps_the_heard_target_sound(self):
+        result = {"overall_score": 0, "grade": "Try Again", "target_sound": "z", "occurrences": [
+            {"target": "is", "score": 0, "grade": "Failed", "counts": True, "passed": False, "target_heard": "s",
+             "model_heard": "ð"},
+            {"target": "buzz", "score": 0, "grade": "Missing", "counts": True, "passed": False, "target_heard": ""},
+            {"target": "z", "score": 0, "grade": "Practice", "counts": False, "passed": False, "target_heard": None},
+        ]}
+        sounds = phonics_views._score_summary(json.dumps(result))["sounds"]
+        self.assertEqual([s.get("target_heard") for s in sounds], ["s", "", None])
+        self.assertNotIn("target_heard", sounds[2])
+        self.assertEqual([s.get("model_heard") for s in sounds], ["ð", None, None])
+
+    def test_the_target_sound_span_is_passed_on_when_well_formed(self):
+        result = {**QUESTION_RESULT, "items": [
+            {**QUESTION_RESULT["items"][2], "target_span_ms": [1350, 1600.4]},
+            {**QUESTION_RESULT["items"][2], "index": 4, "target_span_ms": [1600, 1350]},
+            {**QUESTION_RESULT["items"][2], "index": 5, "target_span_ms": "x"},
+        ]}
+        spans = [o["target_span_ms"] for o in phonics_views.question_as_drill(result)["occurrences"]]
+        self.assertEqual(spans, [[1350, 1600], None, None])
 
     def test_check_verdicts_rescores_with_the_question_scorer(self):
         exercise = {"letters": ["s", "miss"], "voices": ["voiceless", "voiced_english"], "voice": "voiced_english",
