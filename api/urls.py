@@ -1,6 +1,7 @@
 from django.urls import path
 from . import views
 from . import phonics_views
+from . import slow_speaking_views
 from . import ipa_views
 from . import shadowing_views
 from . import playground_views
@@ -65,11 +66,7 @@ urlpatterns = [
     path("shadowing/submit/", shadowing_views.shadowing_submit, name="shadowing-submit"),
     path("shadowing/assess_question/", shadowing_views.shadowing_assess_question, name="shadowing-assess-question"),
     path("shadowing/question_viet/<int:question_id>/", shadowing_views.shadowing_question_viet, name="shadowing-question-viet"),
-    path("shadowing/test/", shadowing_views.shadowing_test, name="shadowing-test"),
     path("shadowing/analyze_reference/", shadowing_views.shadowing_analyze_reference, name="shadowing-analyze-reference"),
-    path("shadowing/save_test/", shadowing_views.shadowing_save_test, name="shadowing-save-test"),
-    path("shadowing/saved_tests/", shadowing_views.shadowing_saved_tests, name="shadowing-saved-tests"),
-    path("shadowing/delete_saved_tests/", shadowing_views.shadowing_delete_saved_tests, name="shadowing-delete-saved-tests"),
     path("shadowing/results/", shadowing_views.shadowing_results, name="shadowing-results"),
     path("shadowing/save_sentence/", shadowing_views.shadowing_save_sentence, name="shadowing-save-sentence"),
     path("shadowing/word_stress/", shadowing_views.shadowing_word_stress, name="shadowing-word-stress"),
@@ -100,6 +97,13 @@ urlpatterns = [
     path("phonics/live_takes/", phonics_views.phonics_live_takes, name="phonics-live-takes"),
     path("phonics/judge_live_take/", phonics_views.phonics_judge_live_take, name="phonics-judge-live-take"),
     path("phonics/delete_live_takes/", phonics_views.phonics_delete_live_takes, name="phonics-delete-live-takes"),
+    # Slow Speaking (the teacher's Speaking → Slow Speaking tab): VoiceAnalyzer's /api/v1/slow-speaking/*
+    path("slow_speaking/sounds/", slow_speaking_views.slow_speaking_sounds, name="slow-speaking-sounds"),
+    path("slow_speaking/send/", slow_speaking_views.slow_speaking_send, name="slow-speaking-send"),
+    path("slow_speaking/attempt/", slow_speaking_views.slow_speaking_attempt, name="slow-speaking-attempt"),
+    path("slow_speaking/submit/", slow_speaking_views.slow_speaking_submit, name="slow-speaking-submit"),
+    path("slow_speaking/results/", slow_speaking_views.slow_speaking_results, name="slow-speaking-results"),
+    path("slow_speaking/recording/", slow_speaking_views.slow_speaking_recording, name="slow-speaking-recording"),
 
     # Isolated IPA Training pipeline (/api/v1/phonics/ipa/*)
     path("ipa/config/", ipa_views.ipa_config, name="ipa-config"),
@@ -119,7 +123,6 @@ urlpatterns = [
     path("ipa/live_takes/", ipa_views.ipa_live_takes, name="ipa-live-takes"),
     path("ipa/judge_live_take/", ipa_views.ipa_judge_live_take, name="ipa-judge-live-take"),
     path("ipa/delete_live_takes/", ipa_views.ipa_delete_live_takes, name="ipa-delete-live-takes"),
-    path("ipa/save_test/", ipa_views.ipa_save_test, name="ipa-save-test"),
 
     # Azure Speech Pronunciation Assessment (teacher evaluation tab)
     path("azure-pronunciation/status/", azure_pronunciation_views.azure_pronunciation_status, name="azure-pronunciation-status"),

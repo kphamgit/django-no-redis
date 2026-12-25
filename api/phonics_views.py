@@ -887,6 +887,8 @@ def phonics_recording(request):
 #     and every scored word must pass); DEFAULT_TARGET_SOUND when it's "" or missing (the teacher
 #     app always sets one; PhonicsAnalyser can also score without, every word by its score);
 #   listen_first: whether the student gets a Play button (missing = yes).
+#   normalize: whether the student app raises the take to full volume before sending it (missing =
+#     no), as a Live Phonics send's "normalize". The take kept in S3 is the one that was scored.
 # PhonicsAnalyser decides pass or fail (its question_scorer.py); the points are all or nothing.
 
 PHONICS_QUESTION_FORMAT = 15

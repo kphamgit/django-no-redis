@@ -1,6 +1,6 @@
 """manage.py ipa_regression: score the teacher's saved IPA tests again and show what changed.
 
-The tests are takes the teacher saved from the IPA tab's "Test it myself" (ipa_views.ipa_save_test):
+The tests are takes the teacher saved from the IPA tab's former "Test it myself" (no new ones are made):
 the recording, what the app said then, and optionally how the teacher said each item (right, or
 wrong on purpose). A run:
 

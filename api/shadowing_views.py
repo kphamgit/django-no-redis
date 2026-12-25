@@ -13,7 +13,6 @@ import json
 import os
 import re
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 import boto3
 import requests
@@ -921,29 +920,6 @@ def shadowing_results(request):
 
 
 @api_view(["POST"])
-def shadowing_test(request):
-    """Teacher only: try the scoring yourself before (or without) sending to the students.
-    Multipart: reference_file (the TTS MP3), recorded_file (16 kHz mono WAV), sentence, and the
-    scoring options as in shadowing_send. reference_file may be left out for a connected-speech-only
-    test (see _reference_optional). Nothing is saved or relayed; returns the evaluation."""
-    if not request.user.is_staff:
-        return JsonResponse({"error": "Teachers only."}, status=403)
-    reference = request.FILES.get("reference_file")
-    recorded = request.FILES.get("recorded_file")
-    sentence = _clean_sentence(request.data.get("sentence"))
-    if not recorded or not sentence:
-        return JsonResponse({"error": "A recording and the sentence are required."}, status=400)
-    if not reference and not _reference_optional(request.data):
-        return JsonResponse({"error": NO_REFERENCE_ERROR}, status=400)
-    evaluation, error = _evaluate(
-        sentence, _options_from(request.data),
-        reference.read() if reference else None, (reference.name if reference else None) or "reference.mp3",
-        recorded.read(),
-    )
-    return error or JsonResponse(evaluation)
-
-
-@api_view(["POST"])
 def shadowing_analyze_reference(request):
     """Teacher only: what VoiceAnalyzer_Claude measures in the reference audio alone (no student
     recording) for the given stress word(s): the stressed syllable, the dictionary's, and the
@@ -1010,148 +986,6 @@ def shadowing_analyze_reference(request):
     # The syllables as spelled (["a", "pol", "o", "gy"], or None), as in the assessment results.
     _hyphenate_words(analysis.get("words"))
     return JsonResponse(analysis)
-
-
-SAVED_TESTS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/shadowing_tests/"  # dev/audios/... locally
-SAVED_TEST_FOLDER_RE = re.compile(r"[A-Za-z0-9_-]+")  # e.g. 2026-11-18_160222_991267
-
-
-@api_view(["POST"])
-def shadowing_save_test(request):
-    """Teacher only: keep a "Test it yourself" run in S3 so it can be re-run later exactly.
-    Multipart: reference_file (the TTS MP3), recorded_file (the scored WAV), sentence, voice,
-    tts_provider / tts_voice / tts_speed / tts_ssml_rate (saved as "tts"),
-    the scoring options as in shadowing_send, and evaluation (the result, as JSON text).
-    Each save gets its own new folder (date, time, random code; the sentence is in test.json),
-    so nothing is ever overwritten:
-        audios/shadowing_tests/<YYYY-MM-DD_HHMMSS>_<code>/
-            reference.mp3, recording.wav, test.json (sentence, voice, options, result)
-    A connected-speech-only test may have no reference (see _reference_optional): then there's no
-    reference.mp3 and test.json's files.reference is null.
-    Returns {folder}."""
-    if not request.user.is_staff:
-        return JsonResponse({"error": "Teachers only."}, status=403)
-    reference = request.FILES.get("reference_file")
-    recorded = request.FILES.get("recorded_file")
-    sentence = _clean_sentence(request.data.get("sentence"))
-    if not recorded or not sentence:
-        return JsonResponse({"error": "A recording and the sentence are required."}, status=400)
-    if not reference and not _reference_optional(request.data):
-        return JsonResponse({"error": NO_REFERENCE_ERROR}, status=400)
-    try:
-        evaluation = json.loads(request.data.get("evaluation") or "null")
-    except ValueError:
-        evaluation = None
-
-    now = timezone.localtime()
-    folder = f"{now:%Y-%m-%d_%H%M%S}_{uuid.uuid4().hex[:6]}"
-    prefix = f"{SAVED_TESTS_PREFIX}{folder}/"
-    test = {
-        "folder": folder,
-        "saved_at": now.isoformat(),
-        "saved_by": request.user.username,
-        "sentence": sentence,
-        "voice": request.data.get("voice", ""),  # display label, e.g. "11L Matilda · 0.7×"
-        "tts": _tts_from(request.data),           # {provider, voice, speed, ssml_rate}
-        "options": _options_from(request.data),
-        "files": {"reference": "reference.mp3" if reference else None, "recording": "recording.wav"},
-        "evaluation": evaluation,  # the result when it was saved, to compare re-runs with
-    }
-    s3 = _s3()
-    bucket = settings.AWS_STORAGE_BUCKET_NAME
-    recorded.seek(0)
-    if reference:
-        reference.seek(0)
-        s3.put_object(Bucket=bucket, Key=f"{prefix}reference.mp3", Body=reference.read(), ContentType="audio/mpeg")
-    s3.put_object(Bucket=bucket, Key=f"{prefix}recording.wav", Body=recorded.read(), ContentType="audio/wav")
-    s3.put_object(
-        Bucket=bucket, Key=f"{prefix}test.json",
-        Body=json.dumps(test, indent=2, ensure_ascii=False).encode(), ContentType="application/json",
-    )
-    return JsonResponse({"folder": folder})
-
-
-def _saved_test_summary(s3, bucket, folder):
-    """One saved test for the teacher app's list: test.json's details (without the full result)
-    and links to its two recordings (valid for an hour)."""
-    prefix = f"{SAVED_TESTS_PREFIX}{folder}/"
-    try:
-        test = json.loads(s3.get_object(Bucket=bucket, Key=f"{prefix}test.json")["Body"].read())
-    except Exception as e:  # a folder without (readable) test.json is still listed
-        print("shadowing_saved_tests: can't read test.json of", folder, e)
-        test = {}
-    summary = (test.get("evaluation") or {}).get("summary") or {}
-    return {
-        "folder": folder,
-        "saved_at": test.get("saved_at"),
-        "saved_by": test.get("saved_by"),
-        "sentence": test.get("sentence", ""),
-        "voice": test.get("voice", ""),
-        "tts": test.get("tts"),
-        "options": test.get("options", {}),
-        "scores": {
-            "overall": summary.get("overall_score_pct"),
-            "pronunciation": summary.get("pronunciation_score_pct"),
-            "stress": summary.get("stress_match_pct"),
-            "intonation": summary.get("intonation_score_pct"),
-            "linking": summary.get("connected_speech_summary"),
-            "heard": summary.get("heard_transcript"),
-        },
-        # None for a connected-speech-only test saved without a reference.
-        "reference_url": (
-            get_s3_audio_url(f"{prefix}reference.mp3")
-            if (test.get("files") or {}).get("reference", "reference.mp3") else None
-        ),
-        "recording_url": get_s3_audio_url(f"{prefix}recording.wav"),
-    }
-
-
-@api_view(["GET"])
-def shadowing_saved_tests(request):
-    """Teacher only: every test saved with shadowing_save_test, newest first.
-    Returns {tests: [{folder, saved_at, saved_by, sentence, voice, options, scores,
-    reference_url, recording_url}]}."""
-    if not request.user.is_staff:
-        return JsonResponse({"error": "Teachers only."}, status=403)
-    s3 = _s3()
-    bucket = settings.AWS_STORAGE_BUCKET_NAME
-    folders = []
-    for page in s3.get_paginator("list_objects_v2").paginate(
-        Bucket=bucket, Prefix=SAVED_TESTS_PREFIX, Delimiter="/"
-    ):
-        for p in page.get("CommonPrefixes", []):
-            folders.append(p["Prefix"][len(SAVED_TESTS_PREFIX):].rstrip("/"))
-    folders.sort(reverse=True)  # names start with the date and time
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        tests = list(pool.map(lambda f: _saved_test_summary(s3, bucket, f), folders))
-    return JsonResponse({"tests": tests})
-
-
-@api_view(["POST"])
-def shadowing_delete_saved_tests(request):
-    """Teacher only. JSON {folders: [...]}: deletes those saved tests (every file in each folder).
-    Returns {deleted: [...]}."""
-    if not request.user.is_staff:
-        return JsonResponse({"error": "Teachers only."}, status=403)
-    folders = request.data.get("folders") or []
-    if not isinstance(folders, list) or not folders:
-        return JsonResponse({"error": "No saved tests were given."}, status=400)
-    # Only plain folder names (no "/" or ".."), so nothing outside the saved tests can be deleted.
-    if not all(isinstance(f, str) and SAVED_TEST_FOLDER_RE.fullmatch(f) for f in folders):
-        return JsonResponse({"error": "Invalid saved test name."}, status=400)
-    s3 = _s3()
-    bucket = settings.AWS_STORAGE_BUCKET_NAME
-    for folder in folders:
-        keys = [
-            {"Key": o["Key"]}
-            for page in s3.get_paginator("list_objects_v2").paginate(
-                Bucket=bucket, Prefix=f"{SAVED_TESTS_PREFIX}{folder}/"
-            )
-            for o in page.get("Contents", [])
-        ]
-        if keys:
-            s3.delete_objects(Bucket=bucket, Delete={"Objects": keys, "Quiet": True})
-    return JsonResponse({"deleted": folders})
 
 
 # ---- Saved reference sentences: kept audios in the library (english/audio.py) ----------------------------

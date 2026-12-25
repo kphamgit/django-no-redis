@@ -1,5 +1,5 @@
-"""The teacher's saved IPA tests: saving one (ipa_views.ipa_save_test) and running them again
-(manage.py ipa_regression)."""
+"""The teacher's saved IPA tests (already in S3; the IPA tab no longer saves new ones), run again
+with manage.py ipa_regression."""
 
 import io
 import json
@@ -7,13 +7,10 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from django.contrib.auth import get_user_model
-from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import SimpleTestCase, override_settings
-from rest_framework.test import APIRequestFactory, force_authenticate
 
-from api import ipa_views, phonics_views
+from api import phonics_views
 from api.test_phonics_question import FakeS3
 
 
@@ -25,53 +22,6 @@ def _reply(*scores, target_sound=None):
                             "missing": sc is None, "counts": sc != "p"})
     return {"overall_score": 80.0, "grade": "Good", "occurrences": occurrences, "feedback": [],
             "target_sound": target_sound}
-
-
-@override_settings(AWS_STORAGE_BUCKET_NAME="bucket")
-class IpaSaveTestTests(SimpleTestCase):
-    def setUp(self):
-        self.factory = APIRequestFactory()
-        User = get_user_model()
-        self.teacher = User(username="teacher", is_active=True, is_staff=True)
-        self.student = User(username="student1", is_active=True)
-        self.s3 = FakeS3()
-        p = patch.object(ipa_views, "_s3", return_value=self.s3)
-        p.start()
-        self.addCleanup(p.stop)
-
-    def _save(self, user, **fields):
-        data = {"recorded_file": SimpleUploadedFile("r.wav", b"RIFFfake", content_type="audio/wav"),
-                "target": "shɪp, sheep", "result": json.dumps(_reply(90, 60)), **fields}
-        req = self.factory.post("/api/ipa/save_test/", data, format="multipart")
-        force_authenticate(req, user=user)
-        return ipa_views.ipa_save_test(req)
-
-    def test_saves_the_recording_and_what_the_app_said(self):
-        expected = [{"index": 1, "said_correctly": True}, {"index": 2, "said_correctly": False},
-                    {"index": 3, "said_correctly": None}]
-        res = self._save(self.teacher, target_sound="iː", expected=json.dumps(expected), note="a short ee on purpose")
-        self.assertEqual(res.status_code, 200)
-        body = json.loads(res.content)
-        key = body["key"]
-        self.assertIn("audios/teacher_ipa_tests/", key)
-        self.assertEqual((body["recording"], body["record"]), (f"{key}.wav", f"{key}.json"))
-        self.assertEqual(body["expected_count"], 2)
-        self.assertTrue(body["bucket"])
-        self.assertEqual(self.s3.objects[f"{key}.wav"], b"RIFFfake")
-        record = json.loads(self.s3.objects[f"{key}.json"])
-        self.assertEqual(record["target"], "shɪp, sheep")
-        self.assertEqual(record["target_sound"], "iː")
-        self.assertEqual(record["expected"], expected[:2])  # unanswered items aren't kept
-        self.assertEqual(record["note"], "a short ee on purpose")
-        self.assertEqual(record["result"]["occurrences"][1]["score"], 60)
-        self.assertEqual(record["saved_by"], "teacher")
-
-    def test_teachers_only_and_bad_input_refused(self):
-        self.assertEqual(self._save(self.student).status_code, 403)
-        self.assertEqual(self._save(self.teacher, result="not json").status_code, 400)
-        self.assertEqual(self._save(self.teacher, result=json.dumps({"x": 1})).status_code, 400)
-        self.assertEqual(self._save(self.teacher, target="").status_code, 400)
-        self.assertEqual(self.s3.objects, {})
 
 
 @override_settings(AWS_STORAGE_BUCKET_NAME="bucket")
