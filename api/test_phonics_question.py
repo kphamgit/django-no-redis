@@ -314,6 +314,21 @@ class PhonicsLiveTakeReviewTests(TestCase):
                                  {"target": "IS", "score": 40, "grade": "Try Again", "missing": False}]}}).encode())
         self.key = folder + "minh_attempt2"
 
+    def test_vietnamese_takes_have_their_own_list(self):
+        folder = f"{phonics_views.STUDENT_RECORDINGS_PREFIX}vn1/"
+        self.s3.put_object(None, folder + "lan_attempt1.wav", b"RIFF")
+        self.s3.put_object(None, folder + "lan_attempt1.json", json.dumps({
+            "user_name": "lan", "attempt": 1,
+            "exercise": {"letters": ["t"], "voices": ["vietnamese_clipped"], "voice": "voiced_vietnamese"}, "score": None}).encode())
+
+        def listed(params):
+            takes = self.client.get("/api/phonics/live_takes/", params).json()["takes"]
+            return sorted((t["exercise_id"], t["attempt"]) for t in takes)
+
+        self.assertEqual(listed({"voice": "voiced_vietnamese"}), [("vn1", 1)])
+        self.assertEqual(listed({"voice": "voiced_english"}), [("abc123", 1), ("abc123", 2)])
+        self.assertEqual(listed({}), [("abc123", 1), ("abc123", 2), ("vn1", 1)])
+
     def test_list_and_judge(self):
         takes = self.client.get("/api/phonics/live_takes/").json()["takes"]
         self.assertEqual(sorted(t["attempt"] for t in takes), [1, 2])

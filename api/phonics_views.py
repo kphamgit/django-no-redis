@@ -439,6 +439,11 @@ STUDENT_RECORDINGS_PREFIX = f"{settings.SHADOWING_S3_ROOT}audios/student_phonics
 _MAX_RECORDING_BYTES = 10 * 1024 * 1024
 
 
+def _latest_key(voice):
+    # The last exercise sent with this voice: the English and Vietnamese subtabs each list theirs.
+    return f"{LATEST_KEY}:{voice}"
+
+
 def _exercise_key(phonics_id):
     return f"phonics:exercise:{phonics_id}"
 
@@ -659,6 +664,7 @@ def phonics_send(request):
     exercise = {**content, "sent_at": timezone.now().isoformat()}
     settings.R_CONN.set(_exercise_key(phonics_id), json.dumps(exercise), ex=EXERCISE_TTL_SECONDS)
     settings.R_CONN.set(LATEST_KEY, phonics_id, ex=EXERCISE_TTL_SECONDS)
+    settings.R_CONN.set(_latest_key(voice), phonics_id, ex=EXERCISE_TTL_SECONDS)
     settings.R_CONN.publish("notifications", json.dumps({
         "message_type": "phonics_prompt",
         "user_name": request.user.username,
@@ -831,11 +837,23 @@ def phonics_submit(request):
 
 @api_view(["GET"])
 def phonics_results(request):
-    """Teacher only. The latest sent exercise (or ?phonics_id=...) and each student's latest take:
+    """Teacher only. The latest sent exercise (or ?phonics_id=...; with ?voice=voiced_english or
+    voiced_vietnamese, the latest sent with that voice) and each student's latest take:
     {exercise: {...} | null, results: [...]}. Lets the teacher's panel reload after a refresh."""
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
-    exercise = _load_exercise(request.GET.get("phonics_id") or settings.R_CONN.get(LATEST_KEY))
+    voice = (request.GET.get("voice") or "").strip().lower()
+    if request.GET.get("phonics_id"):
+        exercise = _load_exercise(request.GET.get("phonics_id"))
+    elif voice in _SEND_VOICES:
+        exercise = _load_exercise(settings.R_CONN.get(_latest_key(voice)))
+        if exercise is None:
+            # Sent before the per-voice keys: the overall latest, if it has this voice.
+            exercise = _load_exercise(settings.R_CONN.get(LATEST_KEY))
+            if exercise is not None and exercise.get("voice", "voiced_english") != voice:
+                exercise = None
+    else:
+        exercise = _load_exercise(settings.R_CONN.get(LATEST_KEY))
     if exercise is None:
         return JsonResponse({"exercise": None, "results": []})
     raw = settings.R_CONN.hgetall(_results_key(exercise["phonics_id"]))
@@ -1185,16 +1203,27 @@ _LIVE_TAKE = re.compile(r"^(?P<exercise_id>[^/]+)/(?P<user>.+)_attempt(?P<attemp
 
 @api_view(["GET"])
 def phonics_live_takes(request):
-    """Teachers only. The students' live Phonics takes: see list_live_takes."""
-    return list_live_takes(request, STUDENT_RECORDINGS_PREFIX)
+    """Teachers only. The students' live Phonics takes: see list_live_takes. ?voice=voiced_vietnamese:
+    only the takes of exercises sent from the Vietnamese Phonics subtab; voiced_english: all the others
+    (older takes, whose result wasn't kept, count as English: Vietnamese sends came later)."""
+    voice = (request.GET.get("voice") or "").strip().lower()
+    if voice not in _SEND_VOICES:
+        return list_live_takes(request, STUDENT_RECORDINGS_PREFIX)
+
+    def keep(take):
+        sent = ((take["record"] or {}).get("exercise") or {}).get("voice") or "voiced_english"
+        return (sent == "voiced_vietnamese") == (voice == "voiced_vietnamese")
+
+    return list_live_takes(request, STUDENT_RECORDINGS_PREFIX, keep)
 
 
-def list_live_takes(request, prefix):
+def list_live_takes(request, prefix, keep=None):
     """Teachers only. The students' live takes under `prefix` (<exercise id>/<user>_attempt<n>.wav, as
     live Phonics and live IPA keep them), newest first (at most LIVE_TAKES_LIST_LIMIT).
     Returns {prefix, limit, expiry_days, takes: [{key (without .wav), exercise_id, user_name, attempt,
     saved_at, audio_url (an hour), record (the .json: the take and what was sent; null on older
-    takes), judgement | null, expires: {take, judgement | null}: each {at, from_s3}}]}."""
+    takes), judgement | null, expires: {take, judgement | null}: each {at, from_s3}}]}. `keep`: an
+    optional test on each take (after the limit), e.g. by the exercise's voice."""
     from concurrent.futures import ThreadPoolExecutor
 
     if not request.user.is_staff:
@@ -1242,6 +1271,8 @@ def list_live_takes(request, prefix):
 
     with ThreadPoolExecutor(max_workers=16) as pool:
         takes = list(pool.map(load, wavs))
+    if keep:
+        takes = [t for t in takes if keep(t)]
     presigner = _presigner()
     for t in takes:
         t["audio_url"] = presigner.generate_presigned_url(

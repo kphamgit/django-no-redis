@@ -146,6 +146,41 @@ class CheckVerdictsTests(TestCase):
         self.assertIn("Disagreements (as rescored now): 0", out)
         self.assertIn("4 checks now agree that didn't, 0 no longer agree", out)
 
+    def test_vietnamese_phonics_is_its_own_source(self):
+        # A Vietnamese take ("tờ, bờ") next to the English ones: "t" 82 (right), "b" not heard; the
+        # teacher says both were right.
+        vn = f"{ROOT}audios/student_phonics_recordings/vn1/lan_attempt1"
+        self.s3.put_object(Bucket="b", Key=vn + ".wav", Body=b"wav-vn")
+        put_json(self.s3, vn + ".json", {
+            "user_name": "lan", "attempt": 1,
+            "exercise": {"letters": ["t", "b"], "voices": ["vietnamese_clipped"] * 2, "voice": "voiced_vietnamese"},
+            "score": {"overall_score": 41, "grade": "Try Again", "feedback": [], "sounds": [
+                {"target": "t", "score": 82, "grade": "Good", "missing": False},
+                {"target": "b", "score": None, "grade": "", "missing": True}]}})
+        put_json(self.s3, vn + ".judgement.json", {"words": [
+            {"index": 1, "said_correctly": True, "heard": ""}, {"index": 2, "said_correctly": True, "heard": ""}], "comment": ""})
+        base = self.archive / (ROOT.rstrip("/") or "production")
+
+        calls = []
+
+        def analyser(method, path, data=None, files=None):
+            calls.append((path, data))
+            return {"overall_score": 90, "occurrences": [{"target": "t", "score": 90}, {"target": "b", "score": 75}]}, None
+
+        with patch.object(phonics_views, "_analyser", side_effect=analyser):
+            out = self.run_command("--source", "live_vn_phonics", "--rescore")
+        self.assertEqual(calls, [("/api/v1/phonics/score-viet-clipped", {"target": "t, b"})])
+        self.assertRegex(out, r"Live VN Phonics\s+1\s+2\s+1 of 2 \(50%\)\s+2 of 2 \(100%\)")
+        self.assertNotRegex(out, r"Live Phonics\s")
+        self.assertTrue((base / "live_vn_phonics/vn1/lan_attempt1.wav").exists())
+        self.assertFalse((base / "live_vn_phonics/abc123").exists())  # the English take isn't copied
+
+        # All sources: each take counted once, in its own language.
+        out = self.run_command()
+        self.assertRegex(out, r"Live Phonics\s+1\s+3\s+1 of 3 \(33%\)")
+        self.assertRegex(out, r"Live VN Phonics\s+1\s+2\s+1 of 2 \(50%\)")
+        self.assertFalse((base / "live_phonics/vn1").exists())
+
     def test_live_ipa(self):
         # "ʃɪp, ʃiːp" with target sound iː: ʃɪp is practice, ʃiːp failed; the teacher says it was right.
         take = f"{ROOT}audios/student_ipa_recordings/ipa1/minh_attempt1"
@@ -179,6 +214,8 @@ class CheckVerdictsTests(TestCase):
         self.assertEqual(req({"letters": ["s", "s", "miss"], "voices": ["voiceless", "voiceless", "voiced_english"],
                               "voice": "voiced_english"}), ("repeat", {"target": "s-, s-, miss"}))
         self.assertEqual(req({"letters": ["easy"], "voice": "voiced_english"}), ("single", {"target": "easy", "mode": "auto"}))
+        self.assertEqual(req({"letters": ["t", "b"], "voices": ["vietnamese_clipped", "vietnamese_clipped"],
+                              "voice": "voiced_vietnamese"}), ("viet_clipped", {"target": "t, b"}))
 
 
 class LiveShadowingRecordTests(TestCase):

@@ -16,6 +16,7 @@ Recordings and Students Shadowing Recordings).
     python manage.py check_verdicts --root dev/    # the takes made locally
     python manage.py check_verdicts --no-fetch     # only the archive, without reading S3
     python manage.py check_verdicts --source live_phonics --source phonics_questions
+    python manage.py check_verdicts --source live_vn_phonics --root dev/   # only Vietnamese Phonics
 
 The archive holds students' recordings: it's kept out of git (.gitignore) and stays on this computer.
 """
@@ -46,10 +47,27 @@ def _relative(prefix):
 SOURCES = {
     "phonics_questions": ("Phonics quiz questions", _relative(pv.STUDENT_PHONICS_QUESTION_RECORDINGS_PREFIX)),
     "live_phonics": ("Live Phonics", _relative(pv.STUDENT_RECORDINGS_PREFIX)),
+    "live_vn_phonics": ("Live VN Phonics", _relative(pv.STUDENT_RECORDINGS_PREFIX)),
     "shadowing_questions": ("Shadowing quiz questions", _relative(sv.STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX)),
     "live_shadowing": ("Live Shadowing", _relative(sv.STUDENT_RECORDINGS_PREFIX)),
     "live_ipa": ("Live IPA", _relative(iv.STUDENT_IPA_RECORDINGS_PREFIX)),
 }
+# Live English and Vietnamese Phonics takes share one S3 folder: each source keeps only its own
+# language's, by the voice the exercise was sent with (older takes, without it, are English).
+LIVE_PHONICS_SOURCES = {"live_phonics", "live_vn_phonics"}
+
+
+def is_vietnamese_take(record):
+    return ((record or {}).get("exercise") or {}).get("voice") == "voiced_vietnamese"
+
+
+def belongs_to(name, record):
+    """Whether a take (its .json record, None if not kept) belongs to source `name`."""
+    if name not in LIVE_PHONICS_SOURCES:
+        return True
+    return is_vietnamese_take(record) == (name == "live_vn_phonics")
+
+
 PHONICS_RIGHT_SCORE = 70  # a live Phonics sound counts as said right from 70 (Good), as on the review page
 
 
@@ -155,6 +173,8 @@ def live_phonics_request(exercise):
     if exercise.get("target_sound"):
         target = ", ".join(f"{l}{pv.VOICELESS_MARKER}" if v == "voiceless" else l for l, v in zip(letters, voices))
         return "question", {"target": target, "target_sound": exercise["target_sound"]}
+    if letters and all(v == "vietnamese_clipped" for v in voices):
+        return "viet_clipped", {"target": ", ".join(letters)}  # Vietnamese Phonics: "t" said "tờ"
     all_voiceless = all(v == "voiceless" for v in voices)
     has_voiceless = any(v == "voiceless" for v in voices)
     several = len(letters) > 1
@@ -256,13 +276,20 @@ class Command(BaseCommand):
         s3, bucket = sv._s3(), settings.AWS_STORAGE_BUCKET_NAME
         verdicts = [o for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix)
                     for o in page.get("Contents", []) if o["Key"].endswith(JUDGEMENT)]
-        new = updated = failed = 0
+        new = updated = failed = other = 0
         for o in verdicts:
             rel = o["Key"][len(prefix):-len(JUDGEMENT)]
             local = self.base / name / rel
-            local.parent.mkdir(parents=True, exist_ok=True)
             verdict_file = local.with_name(local.name + JUDGEMENT)
             try:
+                if name in LIVE_PHONICS_SOURCES:
+                    # The other language's take: left to its own source.
+                    kept = local.with_name(local.name + ".json")
+                    record = json.loads(kept.read_text()) if kept.exists() else self.record_from_s3(s3, f"{prefix}{rel}.json")
+                    if not belongs_to(name, record):
+                        other += 1
+                        continue
+                local.parent.mkdir(parents=True, exist_ok=True)
                 if not local.with_name(local.name + ".wav").exists():
                     self.download(s3, f"{prefix}{rel}.wav", local.with_name(local.name + ".wav"))
                     new += 1
@@ -284,7 +311,7 @@ class Command(BaseCommand):
             except Exception as e:
                 failed += 1
                 self.stderr.write(f"  {label}: can't copy {prefix}{rel}: {e}")
-        self.stdout.write(f"  {label}: {len(verdicts)} judged in S3, {new} new copied, {updated} verdicts updated"
+        self.stdout.write(f"  {label}: {len(verdicts) - other} judged in S3, {new} new copied, {updated} verdicts updated"
                           + (f", {failed} failed" if failed else ""))
 
     @staticmethod
@@ -348,6 +375,8 @@ class Command(BaseCommand):
                 problems.append(f"{label} {take}: the app's result wasn't kept, nothing to compare")
                 continue
             record = json.loads(record_file.read_text())
+            if not belongs_to(name, record):
+                continue  # archived before the languages were split: the other source's
             takes += 1
             audio_file = verdict_file.with_name(stem + ".wav")
             try:
@@ -375,7 +404,7 @@ class Command(BaseCommand):
     def take_checks(self, name, record, verdict):
         """(the app's checks then, the teacher's, who, a function that rescores the recording).
         Checks are keyed by what's checked: '#2 "is"' for a Phonics item, "melody" or "link make_it"."""
-        if name in ("phonics_questions", "live_phonics", "live_ipa"):
+        if name in ("phonics_questions", "live_ipa") or name in LIVE_PHONICS_SOURCES:
             if name == "phonics_questions":
                 items = {it.get("index"): it.get("target") for it in (record.get("result") or {}).get("items") or []}
                 app = phonics_question_checks(record.get("result"))

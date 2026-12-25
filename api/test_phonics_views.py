@@ -422,6 +422,30 @@ class PhonicsSubmitTests(SimpleTestCase):
         self.assertEqual(body["exercise"]["phonics_id"], phonics_id)
         self.assertEqual([(r["user_name"], r["attempt"], r["score"]) for r in body["results"]], [("student1", 2, None)])
 
+    def test_each_voice_lists_its_own_latest_exercise(self):
+        english = self._send()
+        req = self.factory.post("/api/phonics/send/", {"letters": "tờ, bờ", "voice": "voiced_vietnamese"}, format="multipart")
+        force_authenticate(req, user=self.teacher)
+        vietnamese = json.loads(phonics_views.phonics_send(req).content)["phonics_id"]
+        self._submit({"phonics_id": vietnamese, "recorded_file": self._wav(),
+                      "result": json.dumps({"overall_score": 80, "occurrences": [{"target": "t", "score": 80}]})})
+
+        def latest(params):
+            body = json.loads(self._get(phonics_views.phonics_results, params, self.teacher).content)
+            return body["exercise"]["phonics_id"], [r["user_name"] for r in body["results"]]
+
+        self.assertEqual(latest({"voice": "voiced_vietnamese"}), (vietnamese, ["student1"]))
+        self.assertEqual(latest({"voice": "voiced_english"}), (english, []))
+        self.assertEqual(latest({}), (vietnamese, ["student1"]))
+
+    def test_voice_falls_back_to_the_overall_latest_of_that_voice(self):
+        english = self._send()
+        self.redis.values.pop(phonics_views._latest_key("voiced_english"))  # sent before the per-voice keys
+        body = json.loads(self._get(phonics_views.phonics_results, {"voice": "voiced_english"}, self.teacher).content)
+        self.assertEqual(body["exercise"]["phonics_id"], english)
+        body = json.loads(self._get(phonics_views.phonics_results, {"voice": "voiced_vietnamese"}, self.teacher).content)
+        self.assertIsNone(body["exercise"])
+
     def test_recording_is_served_to_the_teacher_only(self):
         phonics_id = self._send()
         self._submit({"phonics_id": phonics_id, "recorded_file": self._wav()})
