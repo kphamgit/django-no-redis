@@ -104,6 +104,13 @@ urlpatterns = [
     path("slow_speaking/submit/", slow_speaking_views.slow_speaking_submit, name="slow-speaking-submit"),
     path("slow_speaking/results/", slow_speaking_views.slow_speaking_results, name="slow-speaking-results"),
     path("slow_speaking/recording/", slow_speaking_views.slow_speaking_recording, name="slow-speaking-recording"),
+    path("slow_speaking/assess_question/", slow_speaking_views.slow_speaking_assess_question, name="slow-speaking-assess-question"),
+    path("slow_speaking/question_takes/", slow_speaking_views.slow_speaking_question_takes, name="slow-speaking-question-takes"),
+    path("slow_speaking/judge_question_take/", slow_speaking_views.slow_speaking_judge_question_take, name="slow-speaking-judge-question-take"),
+    path("slow_speaking/delete_question_takes/", slow_speaking_views.slow_speaking_delete_question_takes, name="slow-speaking-delete-question-takes"),
+    path("slow_speaking/live_takes/", slow_speaking_views.slow_speaking_live_takes, name="slow-speaking-live-takes"),
+    path("slow_speaking/judge_live_take/", slow_speaking_views.slow_speaking_judge_live_take, name="slow-speaking-judge-live-take"),
+    path("slow_speaking/delete_live_takes/", slow_speaking_views.slow_speaking_delete_live_takes, name="slow-speaking-delete-live-takes"),
 
     # Isolated IPA Training pipeline (/api/v1/phonics/ipa/*)
     path("ipa/config/", ipa_views.ipa_config, name="ipa-config"),

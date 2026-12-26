@@ -248,7 +248,7 @@ def check_writing(user_answer, answer_key, options):
     return {"error_flag": error, "score": 0 if error else 5}
 
 def check_shadowing_question(token):
-    """A Shadowing question (format 9): the take scored by /api/shadowing/assess_question/, found
+    """A Speaking question (14) or an older Shadowing question (9): the take scored by /api/shadowing/assess_question/, found
     by its one-time token (used up here, so a take counts once). No (or an expired) take = 0."""
     import json
 
@@ -288,6 +288,28 @@ def check_phonics_question(token):
         "error_flag": not take["passed"],
         "score": take["points"],
         "phonics_results": {k: take[k] for k in ("points", "max_points", "passed", "feedback")},
+    }
+
+
+def check_slow_speaking_question(token):
+    """A Slow Speaking question (format 17): the take scored by /api/slow_speaking/assess_question/,
+    found by its one-time token (used up here). No (or an expired) take = 0."""
+    import json
+
+    from django.conf import settings
+
+    from .slow_speaking_views import question_take_key
+
+    key = question_take_key(str(token or "").strip())
+    raw = settings.R_CONN.get(key) if token else None
+    if not raw:
+        return {"error_flag": True, "score": 0, "slow_speaking_results": None}
+    settings.R_CONN.delete(key)
+    take = json.loads(raw)
+    return {
+        "error_flag": not take["passed"],
+        "score": take["points"],
+        "slow_speaking_results": {k: take[k] for k in ("points", "max_points", "passed", "feedback")},
     }
 
 
@@ -340,11 +362,14 @@ def check_answer(format, user_answer, answer_key):
         #print("word_select results:", results)
         #return results
         
-    elif format in (9, 14):  #shadowing / speaking: user_answer is the token from /api/shadowing/assess_question/
+    elif format in (9, 14):  #speaking (14; with or without Shadowing) and older shadowing (9): user_answer is the token from /api/shadowing/assess_question/
         results = check_shadowing_question(user_answer)
 
     elif format == 15:  #phonics: user_answer is the token from /api/phonics/assess_question/
         results = check_phonics_question(user_answer)
+
+    elif format == 17:  #slow speaking: user_answer is the token from /api/slow_speaking/assess_question/
+        results = check_slow_speaking_question(user_answer)
 
     elif format == 10:  #dropdowns
         print("Checking drop_down answer... user_answer:", user_answer, " answer_key:", answer_key)

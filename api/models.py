@@ -397,14 +397,18 @@ class Example(models.Model):
     
 
 class StudentShadowing(models.Model):
-    """One shadowing take by a student: the result the teacher receives, kept for good (Redis keeps
-    it only while the exercise lasts). The recording is in S3 at recording_s3_key
+    """One shadowing or Normal Speaking take by a student (see mode): the result the teacher
+    receives, kept for good (Redis keeps it only while the exercise lasts). The recording is in S3 at recording_s3_key
     (audios/live_students_shadowing_recordings/<shadowing_id>/<user>_attempt<n>.wav)."""
     student = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                 related_name="shadowing_takes")
     user_name = models.CharField(max_length=150)  # kept if the account is deleted
     shadowing_id = models.CharField(max_length=64, db_index=True)  # the exercise the teacher sent
     sentence = models.TextField()
+    # How the teacher sent the exercise: "shadowing" (Send For Shadowing, the students hear the
+    # reference) or "speaking" (Send For Speaking, Speaking → Normal Speaking: no reference to hear).
+    # Both keep their recordings in the same S3 folder. "" on takes saved before 2026-12-25 (unknown).
+    mode = models.CharField(max_length=16, blank=True, default="")
     # 1, 2, 3... per student and exercise: tells apart the takes of the same sentence.
     attempt = models.PositiveIntegerField()
     recording_s3_key = models.CharField(max_length=255, blank=True, default="")  # "" if the upload failed

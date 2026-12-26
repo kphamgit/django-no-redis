@@ -686,6 +686,8 @@ def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt, openai
                     user_name=user.username,
                     shadowing_id=shadowing_id,
                     sentence=exercise.get("sentence", ""),
+                    # Exercises sent before the mode existed were all Shadowing.
+                    mode=exercise.get("mode") or "shadowing",
                     attempt=attempt,
                     recording_s3_key=s3_key,
                     reference_s3_key=exercise.get("s3_key", ""),
@@ -730,6 +732,7 @@ def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt, openai
             "shadowing_id": shadowing_id,
             "attempt": attempt,
             "sentence": row.sentence,
+            "mode": row.mode,  # "shadowing" | "speaking" (Normal Speaking): the same folder for both
             "reference_s3_key": row.reference_s3_key,
             "options": row.options,
             "overall_score_pct": row.overall_score_pct,
@@ -749,8 +752,9 @@ def _save_take(user, exercise, evaluation, recorded_bytes, redis_attempt, openai
     return {"attempt": attempt, "recording_s3_key": s3_key, "id": row.pk}
 
 
-# A Shadowing question (format 9) in a quiz: the scored take is kept in Redis for this long under
-# a one-time token, which the quiz's submit (check_answer, format 9) turns into points.
+# A Speaking question (format 14, or an older Shadowing question, 9) in a quiz: the scored take is
+# kept in Redis for this long under a one-time token, which the quiz's submit (check_answer) turns
+# into points.
 QUESTION_TAKE_TTL_SECONDS = 60 * 60
 # Points by melody %: under 50% = 0, 50% to under 70% = 5, 70% and up = 10 (the most).
 # Any points (50% or more) count as a correct answer.
@@ -766,17 +770,25 @@ def question_take_key(token):
     return f"shadowing_question_take:{token}"
 
 
+def is_shadowing_question(question):
+    """A Speaking question (format 14) with the teacher's "Shadowing" ticked
+    (scoring_options.shadowing): the student can play its audio and repeat it. Older Shadowing
+    questions are format 9, which is always Shadowing; the teacher app no longer makes new ones."""
+    return question.format == 9 or (question.scoring_options or {}).get("shadowing") is True
+
+
 @api_view(["GET"])
 def shadowing_question_viet(request, question_id):
-    """The Vietnamese pronunciation codes of a Shadowing question's (format 9) sentence, for the
-    quiz view to show under the words the teacher ticked (scoring_options.viet_words):
-    {sentence_viet_words: [...], sentence_viet: {...}}, as in the live exercise's message. A
-    Speaking question (14) gets none: the student says it unaided, as in the live Speaking."""
+    """The Vietnamese pronunciation codes of a Shadowing question's sentence (see
+    is_shadowing_question), for the quiz view to show under the words the teacher ticked
+    (scoring_options.viet_words): {sentence_viet_words: [...], sentence_viet: {...}}, as in the live
+    exercise's message. A Speaking question without Shadowing gets none: the student says it
+    unaided, as in the live Speaking."""
     from .models import Question
-    question = Question.objects.filter(pk=question_id).only("content", "format").first()
+    question = Question.objects.filter(pk=question_id).only("content", "format", "scoring_options").first()
     if question is None:
         return JsonResponse({"error": "That question doesn't exist."}, status=404)
-    if question.format != 9:
+    if not is_shadowing_question(question):
         return JsonResponse({"sentence_viet_words": [], "sentence_viet": {}})
     viet_words = _sentence_viet_words(question.content or "")
     return JsonResponse({"sentence_viet_words": viet_words, "sentence_viet": _sentence_viet(viet_words)})
@@ -784,9 +796,10 @@ def shadowing_question_viet(request, question_id):
 
 @api_view(["POST"])
 def shadowing_assess_question(request):
-    """A student's take of a Shadowing question (format 9) or a Speaking question (format 14: the
-    same, but the student reads the sentence and never hears the audio; its audio, if any, is only
-    the reference for the stress words) in a quiz. Multipart: question_id,
+    """A student's take of a Speaking question (format 14) in a quiz: the student reads the
+    sentence, and its audio, if any, is only the reference for the stress words. With Shadowing
+    (is_shadowing_question: scoring_options.shadowing, or an older format 9 question) the student
+    can also play the audio and repeat it, so the audio is required. Multipart: question_id,
     recorded_file (16 kHz mono WAV). Scores the recording against the question's audio with
     VoiceAnalyzer_Claude and the question's scoring_options, and keeps the points for the quiz's
     submit: points by the melody % (the stress words' melody; the overall % when the melody wasn't
@@ -805,7 +818,7 @@ def shadowing_assess_question(request):
     if question.audio is None:
         # A Speaking question may have no audio when there are no stress words to compare: the
         # analyzer then scores without a reference.
-        if question.format == 9:
+        if is_shadowing_question(question):
             return JsonResponse({"error": "This question has no audio to repeat."}, status=400)
         if _word_list(options.get("stress_words")):
             return JsonResponse({"error": "This question checks word stress but has no reference audio."}, status=400)
@@ -849,8 +862,8 @@ def shadowing_assess_question(request):
         json.dumps({**take, "question_id": question.id, "user_name": request.user.username}),
         ex=QUESTION_TAKE_TTL_SECONDS,
     )
-    # Kept for the teacher to judge (teacher app: Students Shadowing Recordings → Shadowing Quiz
-    # Questions Recordings), with the checks the review page shows.
+    # Kept for the teacher to judge (teacher app: Quiz Question Recordings → Shadowing Questions
+    # Recordings), with the checks the review page shows.
     from .phonics_views import keep_question_take
 
     stress_check = evaluation.get("word_stress_check") or {}
@@ -1061,7 +1074,7 @@ def shadowing_student_recordings(request):
     recording_s3_key points to (file is null if missing), and the recordings in S3 under
     audios/live_students_shadowing_recordings/ that no row points to. The full analyzer reply isn't
     sent, only the scores and the transcript.
-    Returns {prefix, limit, students: [user names], takes: [{id, user_name, shadowing_id, sentence,
+    Returns {prefix, limit, students: [user names], takes: [{id, user_name, shadowing_id, sentence, mode,
     attempt, created_at, stress_words, stress_source, overall_score_pct, pronunciation_score_pct,
     stress_match_pct, word_stress_score_pct, melody_score_pct, heard_transcript,
     openai_transcription (the student page's OpenAI transcription; "" when none),
@@ -1116,7 +1129,7 @@ def shadowing_student_recordings(request):
         rows = rows.filter(user_name=student)
     takes = []
     for r in rows.values(
-        "id", "user_name", "shadowing_id", "sentence", "attempt", "created_at", "recording_s3_key",
+        "id", "user_name", "shadowing_id", "sentence", "mode", "attempt", "created_at", "recording_s3_key",
         "reference_s3_key",
         "overall_score_pct", "pronunciation_score_pct", "stress_match_pct", "word_stress_score_pct",
         "melody_score_pct", "options__stress_words", "options__stress_source",
@@ -1132,6 +1145,7 @@ def shadowing_student_recordings(request):
             "user_name": r["user_name"],
             "shadowing_id": r["shadowing_id"],
             "sentence": r["sentence"],
+            "mode": r["mode"],  # "shadowing" | "speaking"; "" on older takes (unknown)
             "attempt": r["attempt"],
             "created_at": r["created_at"].isoformat(),
             "stress_words": r["options__stress_words"] or "",

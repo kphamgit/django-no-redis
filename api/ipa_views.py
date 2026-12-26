@@ -205,6 +205,14 @@ def ipa_attempt(request):
     filename = getattr(audio_file, "name", None) or "recording.wav"
     content_type = getattr(audio_file, "content_type", None) or "application/octet-stream"
 
+    result, error = _score_ipa_audio(audio_bytes, filename, content_type, form_data)
+    return error if error is not None else JsonResponse(result)
+
+
+def _score_ipa_audio(audio_bytes, filename, content_type, form_data):
+    """Score an IPA recording with VoiceAnalyzer's `/api/v1/phonics/ipa/score` (form_data: target,
+    and optionally expected_count and target_sound). Returns (result, None), or (None, an error
+    JsonResponse) when the server can't be reached or refuses."""
     url = f"{VOICE_ANALYZER_URL}/api/v1/phonics/ipa/score"
     try:
         res = requests.post(
@@ -216,17 +224,16 @@ def ipa_attempt(request):
         )
     except requests.RequestException as exc:
         print(f"ipa: can't reach VoiceAnalyzer at {url}:", exc)
-        return JsonResponse({"error": "Can't reach the phonics assessment server."}, status=502)
+        return None, JsonResponse({"error": "Can't reach the phonics assessment server."}, status=502)
 
     if not res.ok:
         detail = _extract_upstream_error(res, f"IPA scoring failed ({res.status_code}).")
-        return JsonResponse({"error": detail}, status=_upstream_error_status(res.status_code))
+        return None, JsonResponse({"error": detail}, status=_upstream_error_status(res.status_code))
 
     try:
-        result = res.json()
+        return res.json(), None
     except ValueError:
-        return JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
-    return JsonResponse(result)
+        return None, JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
 
 
 @api_view(["POST"])
@@ -322,7 +329,10 @@ def ipa_send(request):
 
 @api_view(["POST"])
 def ipa_submit(request):
-    """Student hands in a recorded IPA take: saved to S3 and broadcast to the teacher."""
+    """Student hands in a recorded IPA take: saved to S3 and broadcast to the teacher. The take is
+    scored here, against the exercise as the teacher sent it (its items and target sound); a score
+    sent by the browser is ignored, so it can't be made up. If scoring fails, the take is still kept,
+    with no score."""
     ipa_id = str(request.data.get("ipa_id") or "").strip()
     exercise = _load_ipa_exercise(ipa_id)
     if not exercise:
@@ -334,6 +344,13 @@ def ipa_submit(request):
     wav_bytes = recorded.read()
     if not wav_bytes or len(wav_bytes) > _MAX_RECORDING_BYTES:
         return JsonResponse({"error": "Recording is empty or too large."}, status=400)
+
+    form_data = {"target": unicodedata.normalize("NFC", str(exercise.get("target") or ""))}
+    if exercise.get("target_sound"):
+        form_data["target_sound"] = unicodedata.normalize("NFC", str(exercise["target_sound"]))
+    result, error = _score_ipa_audio(wav_bytes, "recording.wav", "audio/wav", form_data)
+    if error is not None:
+        print("ipa: scoring the handed-in take failed:", error.content.decode("utf-8", "replace"))
 
     user_name = request.user.username
     attempt = int(settings.R_CONN.hincrby(_ipa_attempts_key(ipa_id), user_name, 1))
@@ -353,7 +370,7 @@ def ipa_submit(request):
         "attempt": attempt,
         "submitted_at": timezone.now().isoformat(),
         "recording_s3_key": s3_key,
-        "score": _score_summary(request.data.get("result")),
+        "score": _score_summary(json.dumps(result)) if result is not None else None,
     }
     # The take with what was sent, next to the recording (<user>_attempt<n>.json), for the teacher
     # app's Live IPA Recordings after Redis has dropped it. A failed upload is only logged.

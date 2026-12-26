@@ -1028,7 +1028,7 @@ def phonics_assess_question(request):
     return JsonResponse({**result, "question_take": take})
 
 
-# The teacher's review of the kept takes (teacher app, Utils → Students Phonics Takes). A take is
+# The teacher's review of the kept takes (teacher app, Utils → Quiz Question Recordings → Phonics Questions Recordings). A take is
 # <base>.wav + <base>.json (see _keep_question_take); the teacher's verdict is a third file,
 # <base>.judgement.json, so the take's own files are never rewritten. An S3 lifecycle rule may
 # clear the folder after 30 days: a judgement left without its take isn't listed.

@@ -1,11 +1,11 @@
-"""Checks the app's scoring against the teacher's verdicts (teacher app: Utils → Students Phonics/IPA
-Recordings and Students Shadowing Recordings).
+"""Checks the app's scoring against the teacher's verdicts (teacher app: Utils → Live Recordings and
+Quiz Question Recordings).
 
 1. Collect: copies every judged take from S3 (the recording, the app's result, the teacher's verdict
    and, for Shadowing, the reference audio) into a local archive, so the takes outlive S3's 30-day
    rule. A verdict changed since the last run is fetched again. Nothing in S3 changes.
 2. Compare: for every check the teacher judged (a Phonics item; a Shadowing take's melody and each
-   targeted link), whether the app said the same, as it scored the take then and, with --rescore,
+   targeted link; a Slow Speaking take's words ending with the target sound and each break), whether the app said the same, as it scored the take then and, with --rescore,
    as the scorers score it now (PhonicsAnalyser / VoiceAnalyzer at VOICE_ANALYZER_URL, as Django
    uses them). The report gives the agreement per source and per check, then every disagreement.
 3. History: each run adds a line to <archive>/history.jsonl; the report ends with the earlier runs,
@@ -17,6 +17,8 @@ Recordings and Students Shadowing Recordings).
     python manage.py check_verdicts --no-fetch     # only the archive, without reading S3
     python manage.py check_verdicts --source live_phonics --source phonics_questions
     python manage.py check_verdicts --source live_vn_phonics --root dev/   # only Vietnamese Phonics
+    python manage.py check_verdicts --source slow_speaking_questions       # only Slow Speaking questions
+    python manage.py check_verdicts --source live_slow_speaking            # only live Slow Speaking
 
 The archive holds students' recordings: it's kept out of git (.gitignore) and stays on this computer.
 """
@@ -33,6 +35,7 @@ from django.core.management.base import BaseCommand
 from api import ipa_views as iv
 from api import phonics_views as pv
 from api import shadowing_views as sv
+from api import slow_speaking_views as ssv
 
 JUDGEMENT = ".judgement.json"
 
@@ -51,7 +54,11 @@ SOURCES = {
     "shadowing_questions": ("Shadowing quiz questions", _relative(sv.STUDENT_SHADOWING_QUESTION_RECORDINGS_PREFIX)),
     "live_shadowing": ("Live Shadowing", _relative(sv.STUDENT_RECORDINGS_PREFIX)),
     "live_ipa": ("Live IPA", _relative(iv.STUDENT_IPA_RECORDINGS_PREFIX)),
+    "slow_speaking_questions": ("Slow Speaking quiz questions",
+                                _relative(ssv.STUDENT_SLOW_SPEAKING_QUESTION_RECORDINGS_PREFIX)),
+    "live_slow_speaking": ("Live Slow Speaking", _relative(ssv.STUDENT_RECORDINGS_PREFIX)),
 }
+SLOW_SPEAKING_SOURCES = {"slow_speaking_questions", "live_slow_speaking"}
 # Live English and Vietnamese Phonics takes share one S3 folder: each source keeps only its own
 # language's, by the voice the exercise was sent with (older takes, without it, are English).
 LIVE_PHONICS_SOURCES = {"live_phonics", "live_vn_phonics"}
@@ -99,6 +106,28 @@ def phonics_question_checks(result):
             continue
         heard = "nothing" if it.get("missing") or not it.get("heard_phonemes") else "/" + " ".join(it["heard_phonemes"]) + "/"
         out[it.get("index")] = (bool(it.get("passed")), f"heard {heard}")
+    return out
+
+
+def slow_speaking_checks(result):
+    """The app's checks of a Slow Speaking result: {("word", index): (passed, detail)} for each word
+    ending with a target sound, and {("break", index): (separated, detail)} for each target break it
+    could judge (one it couldn't tell, verdict null, isn't a check; nor is a break that isn't a
+    target, counts false)."""
+    out = {}
+    for it in (result or {}).get("items") or []:
+        if not it.get("counts"):
+            continue
+        heard = it.get("target_heard")
+        detail = ("not heard" if it.get("missing") else "no ending" if heard == ""
+                  else f"heard /{heard}/" if heard else "")
+        out[("word", it.get("index"))] = (bool(it.get("passed")), detail)
+    for b in (result or {}).get("breaks") or []:
+        if b.get("verdict") not in ("separated", "joined") or b.get("counts") is False:
+            continue
+        ms = b.get("break_ms")
+        detail = b["verdict"] + (f", {round(ms)} ms" if isinstance(ms, (int, float)) else "")
+        out[("break", b.get("index"))] = (b["verdict"] == "separated", detail)
     return out
 
 
@@ -218,6 +247,45 @@ def rescore_live_ipa(record, audio):
     return live_phonics_checks(pv._score_summary(json.dumps(result)))
 
 
+def live_slow_speaking_result(score):
+    """A live take's score summary (slow_speaking_views.score_summary: words and breaks in order,
+    without indexes) as a result: words numbered from 1, breaks from 0 (the word each follows), as
+    VoiceAnalyzer numbers them and the teacher's verdicts do."""
+    score = score or {}
+    breaks = []
+    for i, b in enumerate(score.get("breaks") or []):
+        word1, _, word2 = str(b.get("pair") or "").partition("_")
+        breaks.append({**b, "index": i, "word1": word1, "word2": word2})
+    return {"items": [{**w, "index": i} for i, w in enumerate(score.get("words") or [], start=1)], "breaks": breaks}
+
+
+def slow_speaking_form(name, record):
+    """The sentence and target sound(s) a take was scored with, and for a live take its target breaks
+    (none kept: every break counts): a question's, or what was sent live."""
+    if name == "live_slow_speaking":
+        exercise = record.get("exercise") or {}
+        form = {"sentence": exercise.get("sentence") or "", "target_sound": exercise.get("target_sound") or ""}
+        if isinstance(exercise.get("target_breaks"), list):
+            form["target_breaks"] = ",".join(str(i) for i in exercise["target_breaks"])
+        return form
+    form = {"sentence": record.get("content") or "", "target_sound": record.get("target_sound") or ""}
+    targets = (record.get("scoring_options") or {}).get("target_breaks")
+    if isinstance(targets, list):
+        form["target_breaks"] = ",".join(str(i) for i in targets)
+    return form
+
+
+def rescore_slow_speaking(form, audio):
+    """As Django scores a Slow Speaking take: the sentence and its target sound(s)."""
+    if not form["sentence"] or not form["target_sound"]:
+        raise RuntimeError("what was sent wasn't kept")
+    result, error = pv._analyser("POST", "/api/v1/slow-speaking/score", data=form,
+                                 files={"audio": ("recording.wav", audio, "audio/wav")})
+    if error:
+        raise RuntimeError(_error_text(error))
+    return slow_speaking_checks(result)
+
+
 def rescore_shadowing(sentence, options, reference, reference_key, audio):
     name = "reference.wav" if reference_key.endswith(".wav") else "reference.mp3"
     evaluation, error = sv._evaluate(sentence, options, reference, name, audio)
@@ -229,7 +297,7 @@ def rescore_shadowing(sentence, options, reference, reference_key, audio):
 # --- the command -------------------------------------------------------------------------------------
 
 class Command(BaseCommand):
-    help = "Check the app's Phonics and Shadowing scoring against the teacher's verdicts."
+    help = "Check the app's Phonics, Shadowing and Slow Speaking scoring against the teacher's verdicts."
 
     def add_arguments(self, parser):
         parser.add_argument("--root", choices=["", "dev/"], default="",
@@ -403,7 +471,42 @@ class Command(BaseCommand):
 
     def take_checks(self, name, record, verdict):
         """(the app's checks then, the teacher's, who, a function that rescores the recording).
-        Checks are keyed by what's checked: '#2 "is"' for a Phonics item, "melody" or "link make_it"."""
+        Checks are keyed by what's checked: '#2 "is"' for a Phonics item, "melody" or "link make_it",
+        '#2 "is"' or 'break "he | is"' for Slow Speaking."""
+        if name in SLOW_SPEAKING_SOURCES:
+            live = name == "live_slow_speaking"
+            result = live_slow_speaking_result(record.get("score")) if live else record.get("result") or {}
+            form = slow_speaking_form(name, record)
+            words = {it.get("index"): (it.get("target") or "").lower() for it in result.get("items") or []}
+            pairs = {b.get("index"): f'{(b.get("word1") or "").lower()} | {(b.get("word2") or "").lower()}'
+                     for b in result.get("breaks") or []}
+            if live and not pairs:  # handed in without a score: the breaks between the words sent
+                sent = [w.lower() for w in (record.get("exercise") or {}).get("words") or []]
+                pairs = {i: f"{a} | {b}" for i, (a, b) in enumerate(zip(sent, sent[1:]))}
+            # Only the target breaks are checks (takes sent or saved before target breaks: every break).
+            targets = ((record.get("exercise") or {}) if live else (record.get("scoring_options") or {})).get("target_breaks")
+            counted = set(targets) if isinstance(targets, list) else set(pairs)
+
+            def key(check):
+                kind, i = check
+                return f'#{i} "{words.get(i, "")}"' if kind == "word" else f'break "{pairs.get(i, "")}"'
+            app = slow_speaking_checks(result)
+            then = {key(k): v for k, v in app.items()}
+            mine = {key(("word", w["index"])): w["said_correctly"] for w in verdict.get("words") or []
+                    if w.get("said_correctly") is not None and ("word", w.get("index")) in app}
+            mine.update({key(("break", b["index"])): b["separated"] for b in verdict.get("breaks") or []
+                         if b.get("separated") is not None and b.get("index") in pairs
+                         and b.get("index") in counted})  # also one the app couldn't tell
+            heard = {key(("word", w["index"])): w.get("heard") for w in verdict.get("words") or [] if w.get("heard")}
+            if heard:
+                verdict["comment"] = "; ".join([f"{k} you heard {v}" for k, v in heard.items()]
+                                               + ([verdict.get("comment")] if verdict.get("comment") else []))
+            who = record.get("user_name", "?") if live else record.get("student", {}).get("username", "?")
+
+            def rescored(audio):
+                return {key(k): v for k, v in rescore_slow_speaking(form, audio).items()}
+            return then, mine, f"{who} · {form['sentence'][:50]}", rescored
+
         if name in ("phonics_questions", "live_ipa") or name in LIVE_PHONICS_SOURCES:
             if name == "phonics_questions":
                 items = {it.get("index"): it.get("target") for it in (record.get("result") or {}).get("items") or []}

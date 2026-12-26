@@ -206,6 +206,143 @@ class CheckVerdictsTests(TestCase):
         self.assertRegex(out, r"Live IPA\s+1\s+1\s+0 of 1 \(0%\)\s+1 of 1 \(100%\)")
         self.assertIn("1 checks now agree that didn't, 0 no longer agree", out)
 
+    def test_slow_speaking_questions(self):
+        # "He is happy" (target /z/): "is" passed, he|is separated, is|happy the app couldn't tell. The
+        # teacher: "is" said wrong, he|is linked, is|happy separated.
+        take = f"{ROOT}audios/student_slow_speaking_question_recordings/301/20261225-100000-minh-passed-aaa111"
+        self.s3.put_object(Bucket="b", Key=take + ".wav", Body=b"wav-ss")
+        put_json(self.s3, take + ".json", {
+            "student": {"username": "minh"}, "content": "He is happy.", "target_sound": "z",
+            "result": {"passed": True, "items": [
+                {"index": 1, "target": "he", "counts": False, "passed": True},
+                {"index": 2, "target": "is", "counts": True, "passed": True, "target_heard": "z"},
+                {"index": 3, "target": "happy", "counts": False, "passed": True}],
+                "breaks": [
+                    {"index": 0, "word1": "he", "word2": "is", "verdict": "separated", "break_ms": 310},
+                    {"index": 1, "word1": "is", "word2": "happy", "verdict": None, "break_ms": None}]}})
+        put_json(self.s3, take + ".judgement.json", {
+            "words": [{"index": 2, "said_correctly": False, "heard": "ɪs"}],
+            "breaks": [{"index": 0, "separated": False}, {"index": 1, "separated": True}], "comment": "too fast"})
+        calls = []
+
+        def analyser(method, path, data=None, files=None):
+            calls.append((path, data, files["audio"][1]))
+            return {"passed": False, "items": [
+                {"index": 2, "target": "is", "counts": True, "passed": False, "target_heard": "s"}],
+                "breaks": [{"index": 0, "word1": "he", "word2": "is", "verdict": "joined", "break_ms": 20},
+                           {"index": 1, "word1": "is", "word2": "happy", "verdict": "separated", "break_ms": 280}]}, None
+
+        out = self.run_command("--source", "slow_speaking_questions")
+        # As scored: "is" and he|is disagree; is|happy wasn't checked by the app.
+        self.assertRegex(out, r"Slow Speaking quiz questions\s+1\s+3\s+0 of 2 \(0%\)")
+        self.assertIn('#2 "is": you said wrong, the app right (heard /z/)', out)
+        self.assertIn('break "he | is": you said wrong, the app right (separated, 310 ms)', out)
+        self.assertIn('you heard ɪs; too fast', out)
+        with patch.object(phonics_views, "_analyser", side_effect=analyser):
+            out = self.run_command("--source", "slow_speaking_questions", "--no-fetch", "--rescore")
+        self.assertEqual(calls, [("/api/v1/slow-speaking/score", {"sentence": "He is happy.", "target_sound": "z"}, b"wav-ss")])
+        self.assertRegex(out, r"Slow Speaking quiz questions\s+1\s+3\s+0 of 2 \(0%\)\s+3 of 3 \(100%\)")
+        self.assertIn("2 checks now agree that didn't, 0 no longer agree", out)
+
+    def test_slow_speaking_question_counts_only_its_target_breaks(self):
+        # Saved with one target break, is|happy: he|is is practice for the app and for the teacher.
+        take = f"{ROOT}audios/student_slow_speaking_question_recordings/302/20261226-100000-minh-passed-bbb222"
+        self.s3.put_object(Bucket="b", Key=take + ".wav", Body=b"wav-ss2")
+        put_json(self.s3, take + ".json", {
+            "student": {"username": "minh"}, "content": "He is happy.", "target_sound": "z",
+            "scoring_options": {"target_sound": "z", "target_breaks": [1]},
+            "result": {"passed": True, "items": [{"index": 2, "target": "is", "counts": True, "passed": True}],
+                       "breaks": [{"index": 0, "word1": "he", "word2": "is", "verdict": "joined", "counts": False},
+                                  {"index": 1, "word1": "is", "word2": "happy", "verdict": "separated", "counts": True}]}})
+        put_json(self.s3, take + ".judgement.json", {
+            "words": [{"index": 2, "said_correctly": True, "heard": ""}],
+            "breaks": [{"index": 0, "separated": True}, {"index": 1, "separated": True}], "comment": ""})
+        calls = []
+
+        def analyser(method, path, data=None, files=None):
+            calls.append(data)
+            return {"passed": True, "items": [{"index": 2, "target": "is", "counts": True, "passed": True}],
+                    "breaks": [{"index": 1, "word1": "is", "word2": "happy", "verdict": "separated", "counts": True}]}, None
+
+        with patch.object(phonics_views, "_analyser", side_effect=analyser):
+            out = self.run_command("--source", "slow_speaking_questions", "--rescore")
+        self.assertEqual(calls, [{"sentence": "He is happy.", "target_sound": "z", "target_breaks": "1"}])
+        self.assertRegex(out, r"Slow Speaking quiz questions\s+1\s+2\s+2 of 2 \(100%\)")
+        self.assertNotIn('break "he | is"', out)
+
+    def test_live_slow_speaking(self):
+        # A live take of "He is happy" (/z/): its summary has no indexes. "is" failed (heard /s/), he|is
+        # linked; the teacher: "is" right, he|is linked, is|happy separated (the app couldn't tell).
+        take = f"{ROOT}audios/student_slow_speaking_recordings/ex9/lan_attempt2"
+        self.s3.put_object(Bucket="b", Key=take + ".wav", Body=b"wav-live-ss")
+        put_json(self.s3, take + ".json", {
+            "kind": "slow_speaking", "user_name": "lan", "exercise_id": "ex9", "attempt": 2,
+            "exercise": {"sentence": "He is happy", "words": ["He", "is", "happy"], "target_sound": "z"},
+            "score": {"passed": False, "words": [
+                {"target": "he", "counts": False, "passed": True, "missing": False},
+                {"target": "is", "counts": True, "passed": False, "missing": False, "target_heard": "s"},
+                {"target": "happy", "counts": False, "passed": True, "missing": False}],
+                "breaks": [{"pair": "he_is", "verdict": "joined", "break_ms": 15},
+                           {"pair": "is_happy", "verdict": None, "break_ms": None}]}})
+        put_json(self.s3, take + ".judgement.json", {
+            "words": [{"index": 2, "said_correctly": True, "heard": ""}],
+            "breaks": [{"index": 0, "separated": False}, {"index": 1, "separated": True}], "comment": ""})
+        # Handed in without a score: only its breaks can be judged.
+        bare = f"{ROOT}audios/student_slow_speaking_recordings/ex9/bao_attempt1"
+        self.s3.put_object(Bucket="b", Key=bare + ".wav", Body=b"wav-bare")
+        put_json(self.s3, bare + ".json", {"user_name": "bao", "exercise": {
+            "sentence": "He is happy", "words": ["He", "is", "happy"], "target_sound": "z"}, "score": None})
+        put_json(self.s3, bare + ".judgement.json", {"words": [], "breaks": [{"index": 0, "separated": True}], "comment": ""})
+        calls = []
+
+        def analyser(method, path, data=None, files=None):
+            calls.append((path, data))
+            return {"passed": True, "items": [
+                {"index": 2, "target": "is", "counts": True, "passed": True, "target_heard": "z"}],
+                "breaks": [{"index": 0, "word1": "he", "word2": "is", "verdict": "joined", "break_ms": 15},
+                           {"index": 1, "word1": "is", "word2": "happy", "verdict": "separated", "break_ms": 290}]}, None
+
+        out = self.run_command("--source", "live_slow_speaking")
+        self.assertRegex(out, r"Live Slow Speaking\s+2\s+4\s+1 of 2 \(50%\)")
+        self.assertIn('#2 "is": you said right, the app wrong (heard /s/)', out)
+        with patch.object(phonics_views, "_analyser", side_effect=analyser):
+            out = self.run_command("--source", "live_slow_speaking", "--no-fetch", "--rescore")
+        self.assertEqual(calls, [("/api/v1/slow-speaking/score", {"sentence": "He is happy", "target_sound": "z"})] * 2)
+        self.assertRegex(out, r"Live Slow Speaking\s+2\s+4\s+1 of 2 \(50%\)\s+3 of 4 \(75%\)")
+        # bao's he|is: the teacher heard a pause, the rescored app a link.
+        self.assertIn('break "he | is": you said right, the app wrong (joined, 15 ms)', out)
+
+    def test_live_slow_speaking_counts_only_the_target_breaks(self):
+        # Sent with one target break, is|happy: he|is was measured (joined) but is practice, and the
+        # teacher's verdict on it isn't a check either.
+        take = f"{ROOT}audios/student_slow_speaking_recordings/ex8/lan_attempt1"
+        self.s3.put_object(Bucket="b", Key=take + ".wav", Body=b"wav-target")
+        exercise = {"sentence": "He is happy", "words": ["He", "is", "happy"], "target_sound": "z", "target_breaks": [1]}
+        put_json(self.s3, take + ".json", {
+            "kind": "slow_speaking", "user_name": "lan", "exercise_id": "ex8", "attempt": 1, "exercise": exercise,
+            "score": {"passed": True, "words": [
+                {"target": "he", "counts": False, "passed": True, "missing": False},
+                {"target": "is", "counts": True, "passed": True, "missing": False, "target_heard": "z"},
+                {"target": "happy", "counts": False, "passed": True, "missing": False}],
+                "breaks": [{"pair": "he_is", "verdict": "joined", "break_ms": 0, "counts": False},
+                           {"pair": "is_happy", "verdict": "separated", "break_ms": 250, "counts": True}]}})
+        put_json(self.s3, take + ".judgement.json", {
+            "words": [{"index": 2, "said_correctly": True, "heard": ""}],
+            "breaks": [{"index": 0, "separated": True}, {"index": 1, "separated": True}], "comment": ""})
+        calls = []
+
+        def analyser(method, path, data=None, files=None):
+            calls.append(data)
+            return {"passed": True, "items": [{"index": 2, "target": "is", "counts": True, "passed": True}],
+                    "breaks": [{"index": 0, "word1": "he", "word2": "is", "verdict": "joined", "counts": False},
+                               {"index": 1, "word1": "is", "word2": "happy", "verdict": "separated", "counts": True}]}, None
+
+        with patch.object(phonics_views, "_analyser", side_effect=analyser):
+            out = self.run_command("--source", "live_slow_speaking", "--rescore")
+        self.assertEqual(calls, [{"sentence": "He is happy", "target_sound": "z", "target_breaks": "1"}])
+        self.assertRegex(out, r"Live Slow Speaking\s+1\s+2\s+2 of 2 \(100%\)\s+2 of 2 \(100%\)")
+        self.assertNotIn('break "he | is"', out)
+
     def test_live_phonics_request_matches_the_student_app(self):
         req = cv.live_phonics_request
         self.assertEqual(req({"letters": ["ease", "easy"], "voice": "voiced_english"}),

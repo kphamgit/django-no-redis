@@ -62,6 +62,25 @@ class QuestionSerializer(serializers.ModelSerializer):
                     and (old.scoring_options or {}).get("target_sound")):
                 raise serializers.ValidationError({"error": "This question has a target sound: "
                                                    "change its content with the Edit button."})
+        # A Slow Speaking question (17): its target sound(s) tidied up ("s, sh" is saved as "s,ʃ"), and
+        # its answer key is its sentence. That a word ends with each sound is checked by the teacher
+        # app (VoiceAnalyzer, /api/slow_speaking/sounds/) and again when a take is scored. Its target
+        # breaks (the pairs to say apart) must be pairs of the sentence; none saved: every pair.
+        from api.slow_speaking_views import (
+            SLOW_SPEAKING_QUESTION_FORMAT, question_target_breaks, question_target_sounds)
+        if format == SLOW_SPEAKING_QUESTION_FORMAT and isinstance(attrs.get("scoring_options"), dict):
+            options = attrs["scoring_options"]
+            content = attrs.get("content", getattr(self.instance, "content", ""))
+            try:
+                sounds = question_target_sounds(options.get("target_sound"))
+                breaks = question_target_breaks(options.get("target_breaks"), content)
+            except ValueError as e:
+                raise serializers.ValidationError({"error": str(e)})
+            options = {k: v for k, v in options.items() if k != "target_breaks"}
+            attrs["scoring_options"] = {**options, "target_sound": sounds,
+                                        **({"target_breaks": breaks} if breaks is not None else {})}
+        if format == SLOW_SPEAKING_QUESTION_FORMAT and "content" in attrs:
+            attrs["answer_key"] = (attrs.get("content") or "").strip()
         # An IPA Cloze (16): the answer key is always made from the content's brackets, whoever saves it.
         from api import ipa_cloze
         if format == ipa_cloze.IPA_CLOZE_FORMAT and ({"content", "answer_key", "format"} & attrs.keys() or self.instance is None):

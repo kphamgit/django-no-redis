@@ -7,8 +7,8 @@ POST /api/playground/voice/ (a logged-in user, multipart "audio": the WAV): stor
 only: {content: {url, key, sent_at}, user_name}. The url is a link that works for VOICE_LINK_SECONDS.
 The student is the logged-in user, never something the request says.
 
-GET /api/playground/voices/ (staff only) lists the recordings kept, newest first (teacher app: Students
-Phonics/IPA Recordings → Live Playground Voice Recordings).
+GET /api/playground/voices/ (staff only) lists the recordings kept, newest first (teacher app: Utils → Live
+Recordings → Live Playground Recordings).
 
 POST /api/playground/voice/delete/ (staff only, {"keys": [...]}) deletes recordings; only keys in
 the playground_voices folder are accepted. Returns {deleted: [keys], failed: []}.

@@ -65,13 +65,17 @@ class IpaViewsTests(SimpleTestCase):
         self.assertFalse(body["normalize"])  # raw takes unless asked
         self.assertEqual(self.redis.published[-1][1]["message_type"], "ipa_prompt")
 
-        # Student submits take & teacher loads results
+        # Student submits take (scored on the server) & teacher loads results
         wav = SimpleUploadedFile("recording.wav", b"RIFFfake", content_type="audio/wav")
-        score_json = json.dumps({"overall_score": 93.0, "grade": "Excellent", "feedback": ["Great!"], "occurrences": [{"target": "neɪshần", "score": 93.0, "grade": "Excellent"}]})
-        req_sub = self.factory.post("/api/ipa/submit/", {"ipa_id": body["ipa_id"], "recorded_file": wav, "result": score_json}, format="multipart")
+        score = {"overall_score": 93.0, "grade": "Excellent", "feedback": ["Great!"], "occurrences": [{"target": "neɪshần", "score": 93.0, "grade": "Excellent"}]}
+        req_sub = self.factory.post("/api/ipa/submit/", {"ipa_id": body["ipa_id"], "recorded_file": wav}, format="multipart")
         force_authenticate(req_sub, user=self.student)
-        sub_resp = ipa_views.ipa_submit(req_sub)
+        with patch("api.ipa_views.requests.post", return_value=_fake_response(200, json_data=score)) as mock_post:
+            sub_resp = ipa_views.ipa_submit(req_sub)
         self.assertEqual(sub_resp.status_code, 200)
+        self.assertTrue(mock_post.call_args.args[0].endswith("/api/v1/phonics/ipa/score"))
+        self.assertEqual(mock_post.call_args.kwargs["data"], {"target": "neɪshần"})
+        self.assertEqual(mock_post.call_args.kwargs["files"]["audio"][1], b"RIFFfake")
         self.assertTrue(
             json.loads(sub_resp.content)["recording_s3_key"].endswith(
                 f"audios/student_ipa_recordings/{body['ipa_id']}/student1_attempt1.wav"
@@ -89,6 +93,41 @@ class IpaViewsTests(SimpleTestCase):
         res_resp = ipa_views.ipa_results(req_res)
         self.assertEqual(res_resp.status_code, 200)
         self.assertEqual(len(json.loads(res_resp.content)["results"]), 1)
+
+    def _send_exercise(self, target_sound=None):
+        """Store an exercise as ipa_send would; returns its ipa_id."""
+        exercise = {"ipa_id": "abc123", "target": "ʃɪp, ʃiːp", "items": ["ʃɪp", "ʃiːp"],
+                    "canonical_items": ["ʃɪp", "ʃiːp"], "show_ipa": True, "target_sound": target_sound}
+        self.redis.set(ipa_views._ipa_exercise_key("abc123"), json.dumps(exercise))
+        return "abc123"
+
+    def _submit(self, ipa_id, extra=None, score_response=None):
+        wav = SimpleUploadedFile("recording.wav", b"RIFFtake", content_type="audio/wav")
+        req = self.factory.post("/api/ipa/submit/", {"ipa_id": ipa_id, "recorded_file": wav, **(extra or {})},
+                                format="multipart")
+        force_authenticate(req, user=self.student)
+        with patch("api.ipa_views.requests.post", return_value=score_response) as mock_post:
+            return ipa_views.ipa_submit(req), mock_post
+
+    def test_ipa_submit_ignores_the_browsers_score(self):
+        ipa_id = self._send_exercise(target_sound="iː")
+        made_up = json.dumps({"overall_score": 100.0, "grade": "Excellent", "occurrences": []})
+        real = {"overall_score": 41.0, "grade": "Needs work", "feedback": [], "occurrences": []}
+        resp, mock_post = self._submit(ipa_id, {"result": made_up}, _fake_response(200, json_data=real))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(json.loads(resp.content)["score"]["overall_score"], 41.0)
+        # Scored against the exercise as sent, with its target sound.
+        self.assertEqual(mock_post.call_args.kwargs["data"], {"target": "ʃɪp, ʃiːp", "target_sound": "iː"})
+        self.assertEqual(self.redis.published[-1][1]["content"]["score"]["overall_score"], 41.0)
+
+    def test_ipa_submit_keeps_the_take_when_scoring_fails(self):
+        ipa_id = self._send_exercise()
+        resp, _ = self._submit(ipa_id, score_response=_fake_response(500, json_data={"detail": "boom"}))
+        self.assertEqual(resp.status_code, 200)
+        body = json.loads(resp.content)
+        self.assertIsNone(body["score"])
+        self.assertTrue(body["recording_s3_key"].endswith("abc123/student1_attempt1.wav"))
+        self.assertEqual(self.redis.published[-1][1]["message_type"], "ipa_result")
 
     @patch("api.ipa_views.requests.post")
     def test_ipa_attempt_forwards_to_score_endpoint(self, mock_post):

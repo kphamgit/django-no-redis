@@ -74,6 +74,7 @@ class SlowSpeakingTests(SimpleTestCase):
         sent = self._send(normalize="true", listen_first="true")
         self.assertEqual((sent["sentence"], sent["words"], sent["target_sound"], sent["normalize"], sent["listen_first"]),
                          ("He is happy", ["He", "is", "happy"], "z", True, True))
+        self.assertEqual(sent["target_breaks"], [0, 1])  # none chosen: every pair
         channel, message = self.redis.published[-1]
         self.assertEqual((channel, message["message_type"], message["content"]), ("notifications", "slow_speaking_prompt", sent))
 
@@ -86,12 +87,30 @@ class SlowSpeakingTests(SimpleTestCase):
         self.assertEqual(self._post(views.slow_speaking_send, {"sentence": "He, is happy", "target_sound": "z"}, self.teacher).status_code, 400)
         self.assertEqual(self.redis.published, [])
 
+    def test_send_with_target_breaks(self):
+        self.assertEqual(self._send(target_breaks="1")["target_breaks"], [1])
+        self.assertEqual(self._post(views.slow_speaking_send, {"sentence": "He is happy", "target_sound": "z",
+                                                               "target_breaks": [1, 0, 1]}, self.teacher, fmt="json")
+                         .status_code, 200)
+        self.assertEqual(self.redis.published[-1][1]["content"]["target_breaks"], [0, 1])
+        for bad in ("2", "x", "", " , "):
+            res = self._post(views.slow_speaking_send, {"sentence": "He is happy", "target_sound": "z",
+                                                        "target_breaks": bad}, self.teacher)
+            self.assertEqual(res.status_code, 400, bad)
+
     def test_attempt_scores_the_sent_sentence(self):
         sent = self._send()
         res = self._post(views.slow_speaking_attempt, {"exercise_id": sent["exercise_id"], "audio": self._wav()}, self.student)
         self.assertEqual(json.loads(res.content), VERDICT)
         method, path = self.analyser.call_args.args
         self.assertEqual((method, path), ("POST", "/api/v1/slow-speaking/score"))
+        self.assertEqual(self.analyser.call_args.kwargs["data"],
+                         {"sentence": "He is happy", "target_sound": "z", "target_breaks": "0,1"})
+        # An exercise sent before target breaks existed: none sent, so every break counts.
+        old = json.loads(self.redis.get(views._exercise_key(sent["exercise_id"])))
+        del old["target_breaks"]
+        self.redis.set(views._exercise_key(sent["exercise_id"]), json.dumps(old))
+        self._post(views.slow_speaking_attempt, {"exercise_id": sent["exercise_id"], "audio": self._wav()}, self.student)
         self.assertEqual(self.analyser.call_args.kwargs["data"], {"sentence": "He is happy", "target_sound": "z"})
         # A sentence that wasn't sent isn't scored, for the teacher either.
         unsent = {"sentence": "His bus", "target_sound": "s"}
@@ -111,11 +130,12 @@ class SlowSpeakingTests(SimpleTestCase):
         score = take["score"]
         self.assertEqual((score["passed"], score["words_passed"], score["breaks_passed"]), (False, True, False))
         self.assertEqual([(w["target"], w["counts"]) for w in score["words"]], [("he", False), ("is", True), ("happy", False)])
-        self.assertEqual([(b["pair"], b["verdict"], b["break_ms"]) for b in score["breaks"]],
-                         [("He_is", "joined", 10.0), ("is_happy", "separated", 310.0)])
+        self.assertEqual([(b["pair"], b["verdict"], b["break_ms"], b["counts"]) for b in score["breaks"]],
+                         [("He_is", "joined", 10.0, True), ("is_happy", "separated", 310.0, True)])
         wav, meta = [c.kwargs for c in self.s3.put_object.call_args_list]
         self.assertEqual(meta["Key"], take["recording_s3_key"][:-4] + ".json")
         self.assertEqual(json.loads(meta["Body"])["exercise"]["sentence"], "He is happy")
+        self.assertEqual(json.loads(meta["Body"])["exercise"]["target_breaks"], [0, 1])
         # To the teacher only: the ws-server's teacher-only "phonics_result", told apart by its kind.
         message = self.redis.published[-1][1]
         self.assertEqual((message["message_type"], message["content"]["kind"]), ("phonics_result", "slow_speaking"))
