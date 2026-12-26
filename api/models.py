@@ -35,6 +35,9 @@ class Profile(models.Model):
     student_staff = models.BooleanField(default=False)
     # The user's level, a whole number set by the teacher (teacher app: Users); null when not set.
     level = models.PositiveIntegerField(null=True, blank=True)
+    # The student's parents' email addresses (teacher app: Users → Edit). Each gets the result of an
+    # assigned quiz when the student finishes it (api/parent_emails.py). [] = none.
+    parent_emails = models.JSONField(default=list, blank=True)
 
     def __str__(self):
         return f'{self.user.username} Profile'
@@ -195,6 +198,9 @@ class QuizAttempt(models.Model):
     completion_status = models.CharField(max_length=50, default="uncompleted")  # e.g., "completed", "uncompleted"
     errorneous_questions = models.CharField(max_length=200, blank=True, default="")  # e.g., "1,3,5"
     review_state = models.BooleanField(default=False, null=False)
+    # When the parents were emailed this attempt's result (api/parent_emails.py); None = not
+    # emailed. Set once, so the result is emailed once; a reset clears it.
+    parent_emailed_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f"{self.user.username} - {self.quiz.name} - {self.score}"

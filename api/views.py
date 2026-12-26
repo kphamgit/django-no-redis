@@ -11,6 +11,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from .models import Unit, Quiz, Question, QuizAttempt, QuestionAttempt, Level, Assignment, AssignmentStudent, Card, CardReview, ReviewLog
 from rest_framework.decorators import api_view
 from api.utils import check_answer
+from api.parent_emails import notify_parents
 
 from django.conf import settings
 from django.utils import timezone
@@ -1620,6 +1621,7 @@ def reset_quiz_attempt(request, pk):
         # Reset quiz attempt status
         quiz_attempt.completion_status = "uncompleted"
         quiz_attempt.score = 0
+        quiz_attempt.parent_emailed_at = None  # a redone quiz is emailed to the parents again
         quiz_attempt.save()
         
         #make a new QuestionAttempt for the first question in the quiz
@@ -1654,31 +1656,14 @@ def mark_quiz_attempt_completed(request, pk):
         quiz_attempt = QuizAttempt.objects.get(id=pk)
         quiz_attempt.completion_status = "completed"
         quiz_attempt.save()
-        #   check to see if this quiz and user is part of an assignment, 
-        # if so, update the corresponding assignment 
-        #  submission status to "completed" as well, by finding the assignment submission
-        #  with the same quiz id and user name as this quiz attempt,
-        
-        #  First get user_name from quiz attempt
-        quiz_id = quiz_attempt.quiz_id
-        # find the Assignment with the same quiz id
-        assignment = Assignment.objects.filter(quiz_id=quiz_id).first()
+        # If the quiz is assigned to this student (in any of its assignments), mark that done too.
+        # The attempt's user_name may not match a real User (e.g. a guest).
+        user = User.objects.filter(username=quiz_attempt.user_name).first()
+        if user:
+            AssignmentStudent.objects.filter(assignment__quiz_id=quiz_attempt.quiz_id, user=user) \
+                .update(status="completed")
 
-        user_name = quiz_attempt.user_name
-        # find user id for this user name
-        user = User.objects.filter(username=user_name).first()
-
-        # This quiz may not belong to an assignment, and the attempt's user_name
-        # may not match a real User (e.g. a guest). Only sync the assignment
-        # submission status when both exist.
-        if assignment and user:
-            # Then find the assignmentStudent with the same assignment id and user id
-            assignment_student = AssignmentStudent.objects.filter(assignment_id=assignment.id, user_id=user.id).first()
-            if assignment_student:
-                # mark the assignment student  status to completed as well
-                assignment_student.status = "completed"
-                assignment_student.save()
-            
+        notify_parents(quiz_attempt)  # an assigned quiz: email the result to the parents
         return Response({
             "message": "Quiz attempt has been marked as completed.",
             "quiz_attempt_id": pk,
@@ -2086,6 +2071,7 @@ def process_video_question_attempt(request, pk):
             # end of quiz
             quiz_attempt.completion_status = "completed"
             quiz_attempt.save()
+            notify_parents(quiz_attempt)  # an assigned quiz: email the result to the parents
             return Response({
                     "assessment_results": assessment_results,
                     "quiz_attempt": { "completed": True, "score": quiz_attempt.score  }

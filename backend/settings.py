@@ -316,3 +316,6 @@ PASSWORD_RESET_FRONTEND_URL = config(
     default='http://localhost:5173/reset-password',
 )
 
+# The site link at the end of the parents' quiz-result email (api/parent_emails.py); "" = no link.
+PARENT_EMAIL_SITE_URL = config('PARENT_EMAIL_SITE_URL', default='https://tienganhphuyen.com')
+

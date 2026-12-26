@@ -487,6 +487,8 @@ def _user_detail_payload(user):
         "student_staff": bool(getattr(profile, 'student_staff', False)),
         "group": getattr(profile, 'group_id', None),  # the user's Group id, or None
         "level": getattr(profile, 'level', None),      # a whole number, or None (not set)
+        # The parents' addresses, emailed assigned quiz results (api/parent_emails.py); [] = none.
+        "parent_emails": list(getattr(profile, 'parent_emails', None) or []),
     }
 
 
@@ -505,8 +507,9 @@ def get_user_detail(request, user_id):
 @permission_classes([IsAdminUser])
 def update_user(request, user_id):
     """Update a user's username, first_name, last_name, email, is_staff, student_staff, group
-    (a Group id, or null for none: staff only, as every student is in a group) and level (a whole
-    number from 0, or null for none) (admin only)."""
+    (a Group id, or null for none: staff only, as every student is in a group), level (a whole
+    number from 0, or null for none) and parent_emails (a list of addresses, or a string of them
+    one per line or comma separated; [] for none) (admin only)."""
     try:
         user = User.objects.get(id=user_id)
     except User.DoesNotExist:
@@ -518,6 +521,13 @@ def update_user(request, user_id):
     new_level, error = _level_from(data.get("level")) if level_given else (None, None)
     if error:
         return Response({"error": error}, status=400)
+    parent_emails_given = "parent_emails" in data
+    if parent_emails_given:
+        from api.parent_emails import clean_parent_emails
+        try:
+            new_parent_emails = clean_parent_emails(data.get("parent_emails"))
+        except ValueError as e:
+            return Response({"error": str(e)}, status=400)
     group_given = "group" in data
     old_group = getattr(getattr(user, 'profile', None), 'group', None)
     new_group = old_group
@@ -569,6 +579,11 @@ def update_user(request, user_id):
         profile = _profile_of(user)
         profile.level = new_level
         profile.save(update_fields=["level"])
+
+    if parent_emails_given:
+        profile = _profile_of(user)
+        profile.parent_emails = new_parent_emails
+        profile.save(update_fields=["parent_emails"])
 
     if group_given:
         profile = _profile_of(user)
@@ -1147,37 +1162,57 @@ def move_category(request, pk):
     })
 
 
-@api_view(["POST"])
-def assign_quiz(request, pk):
-    # print studentNames from request.data
-    # studentNames is a string separated by commas, we convert it to a list
-    user_names_str = request.data.get('studentNames', '')
-    user_names = [name.strip() for name in user_names_str.split(',') if name.strip()]
-    # for each student name, create a user object if it doesn't exist,
-    # create an assignment object 
-    # and assign it to each user in 
+def _notify_assignment_added(usernames, quiz):
+    """Tells the students who were just given the quiz, if they're online: the WebSocket server
+    (ws-server) passes "assignment_added" on to those users only, and their app shows it at once
+    (it also checks every minute, so a student who's offline now sees it later). Never raises."""
     try:
-        quiz = Quiz.objects.get(id=pk)
-        # get the unit for the quiz
-        unit = quiz.unit
-        # get the category_id for the unit
-        category = unit.category
-        assignment = Assignment.objects.create(quiz=quiz, category_id=category.id)
-        for user_name in user_names:
-            user = User.objects.filter(username=user_name).first()
-            if user is None:
-                continue
-            AssignmentStudent.objects.create(assignment=assignment, user=user)
+        settings.R_CONN.publish("notifications", json.dumps({
+            "message_type": "assignment_added",
+            "user_name": "",
+            "content": {"users": usernames, "quiz_id": quiz.id, "quiz_name": quiz.name,
+                        "unit_name": quiz.unit.name},
+        }))
+    except Exception as e:
+        print("Telling the students about a new assignment failed:", e)
 
-        return Response({
-            "message": f"Quiz  assigned successfully."
-        })
+
+@api_view(["GET", "POST"])
+def assign_quiz(request, pk):
+    """GET: {"assigned_user_ids": [...]}, the users the quiz is already assigned to.
+    POST: assigns the quiz to {"user_ids": [...]} (the teacher app's checkbox list) or, as before,
+    {"studentNames": "ann, bob"}. Users who already have the quiz are skipped, so nobody gets it
+    twice; no new assignment is made when nobody is left. Returns how many were assigned."""
+    try:
+        quiz = Quiz.objects.select_related("unit__category").get(id=pk)
     except Quiz.DoesNotExist:
-        return Response({
-            "error": "Quiz not found for the given quiz_id."
-        }, status=404)
-   
-    
+        return Response({"error": "Quiz not found for the given quiz_id."}, status=404)
+    already = set(AssignmentStudent.objects.filter(assignment__quiz=quiz).values_list("user_id", flat=True))
+    if request.method == "GET":
+        return Response({"assigned_user_ids": sorted(already)})
+
+    if "user_ids" in request.data:
+        ids = request.data.get("user_ids")
+        if not isinstance(ids, list) or not all(isinstance(i, int) or (isinstance(i, str) and i.isdigit()) for i in ids):
+            return Response({"error": "user_ids must be a list of user ids."}, status=400)
+        users = list(User.objects.filter(id__in={int(i) for i in ids}))
+    else:
+        names = [n.strip() for n in (request.data.get('studentNames') or '').split(',') if n.strip()]
+        users = list(User.objects.filter(username__in=names))
+    new_users = [u for u in users if u.id not in already]
+    if new_users:
+        assignment = Assignment.objects.create(quiz=quiz, category_id=quiz.unit.category_id)
+        AssignmentStudent.objects.bulk_create(
+            [AssignmentStudent(assignment=assignment, user=u) for u in new_users])
+        names = [u.username for u in new_users]
+        transaction.on_commit(lambda: _notify_assignment_added(names, quiz))
+    skipped = len(users) - len(new_users)
+    message = f"Assigned to {len(new_users)} student(s)."
+    if skipped:
+        message += f" {skipped} already had this quiz."
+    return Response({"message": message, "assigned": len(new_users), "already_assigned": skipped})
+
+
 @csrf_exempt
 def get_s3_recordings(request):
     # List objects in the S3 bucket under the "audios/recordings/" prefix
