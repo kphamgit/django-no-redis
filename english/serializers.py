@@ -163,20 +163,12 @@ class QuizSerializer(serializers.ModelSerializer):
     class Meta:
         model = Quiz
         #fields = ["id", "unit_id", "name", "quiz_number", "video_url", "questions"]
-        fields = ["id", "unit_id", "name", "quiz_number", "video_url", "reading", "quiz_type", "purpose", "description", "questions", "video_segments"]
+        fields = ["id", "unit_id", "name", "quiz_number", "video_url", "reading", "quiz_type", "description", "questions", "video_segments"]
         
         extra_kwargs = {
            "questions": {"required": False},  # Make the "questions" field optional
            "video_segments": {"required": False}  # Make the "video_segments" field optional
         }
-
-    def validate(self, attrs):
-        # Practices are questions only for now: no video, no reading (TakePractice shows neither).
-        purpose = attrs.get("purpose", getattr(self.instance, "purpose", "quiz"))
-        quiz_type = attrs.get("quiz_type", getattr(self.instance, "quiz_type", "questions_only"))
-        if purpose == "practice" and quiz_type != "questions_only":
-            raise serializers.ValidationError({"error": "A practice can only be a questions-only quiz for now (no video or reading)."})
-        return attrs
 
 class CardSerializer(serializers.ModelSerializer):
     class Meta:
