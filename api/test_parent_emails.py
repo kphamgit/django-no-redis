@@ -97,12 +97,20 @@ class ParentEmailFieldTests(TestCase):
                                  {"parent_emails": value, "first_name": "Changed"}, format="json")
 
     def test_saved_tidied_and_returned(self):
-        response = self.update(" mom@example.com\nDad@example.com, dad@EXAMPLE.com ;\n")
+        response = self.update(" mom@example.com,Dad@example.com, dad@EXAMPLE.com , ")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["parent_emails"], ["mom@example.com", "Dad@example.com"])
         detail = self.client.get(f"/english/users/{self.student.id}/detail/").json()
         self.assertEqual(detail["parent_emails"], ["mom@example.com", "Dad@example.com"])
         self.assertEqual(self.update([]).json()["parent_emails"], [])
+
+    def test_only_commas_separate_addresses(self):
+        for typed in ("mom@example.com\ndad@example.com", "mom@example.com; dad@example.com",
+                      "mom@example.com dad@example.com"):
+            response = self.update(typed)
+            self.assertEqual(response.status_code, 400, typed)
+            self.assertIn("Separate parent emails with commas", response.json()["error"])
+        self.assertEqual(Profile.objects.get(user=self.student).parent_emails, [])
 
     def test_a_bad_address_saves_nothing(self):
         response = self.update(["mom@example.com", "not an email"])

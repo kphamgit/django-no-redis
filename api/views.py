@@ -12,6 +12,7 @@ from .models import Unit, Quiz, Question, QuizAttempt, QuestionAttempt, Level, A
 from rest_framework.decorators import api_view
 from api.utils import check_answer
 from api.parent_emails import notify_parents
+from api.assignments import attempt_is_assigned, wrong_answers_left
 
 from django.conf import settings
 from django.utils import timezone
@@ -95,6 +96,33 @@ def force_logout_user(request):
         "target_user_name": target.username,
     }))
     return Response({"logged_out": target.username})
+
+
+@api_view(["GET"])
+def category_quiz_results(request, category_id):
+    """The logged-in student's result for each quiz of the category they have completed, from
+    their latest completed attempt: {"results": {"<quiz_id>": percent}}. A question counts as
+    right when it was answered right at some point in the attempt (first time or on a redo), so
+    finishing with everything right is 100. The student app shows it as a colored star."""
+    attempts = QuizAttempt.objects.filter(
+        user_name=request.user.username, completion_status="completed",
+        quiz__unit__category_id=category_id).order_by("-id").values_list("id", "quiz_id")
+    latest = {}  # quiz_id -> its latest completed attempt's id
+    for attempt_id, quiz_id in attempts:
+        latest.setdefault(quiz_id, attempt_id)
+    answered, right = {}, {}  # attempt_id -> set of question ids
+    for attempt_id, question_id, error_flag in QuestionAttempt.objects.filter(
+            quiz_attempt_id__in=latest.values(), completed=True) \
+            .values_list("quiz_attempt_id", "question_id", "error_flag"):
+        answered.setdefault(attempt_id, set()).add(question_id)
+        if error_flag is False:
+            right.setdefault(attempt_id, set()).add(question_id)
+    results = {}
+    for quiz_id, attempt_id in latest.items():
+        total = len(answered.get(attempt_id, ()))
+        if total:
+            results[str(quiz_id)] = round(100 * len(right.get(attempt_id, ())) / total)
+    return Response({"results": results})
 
 
 @api_view(["GET"])
@@ -1647,6 +1675,15 @@ def reset_quiz_attempt(request, pk):
             
             
         
+def _complete_assignments(quiz_attempt):
+    """The student finished the quiz: if it's assigned to them (in any of its assignments),
+    mark that done too. The attempt's user_name may not match a real User (e.g. a guest)."""
+    user = User.objects.filter(username=quiz_attempt.user_name).first()
+    if user:
+        AssignmentStudent.objects.filter(assignment__quiz_id=quiz_attempt.quiz_id, user=user) \
+            .update(status="completed")
+
+
 @api_view(["POST"])
 def mark_quiz_attempt_completed(request, pk):
     """
@@ -1654,19 +1691,24 @@ def mark_quiz_attempt_completed(request, pk):
     """
     try:
         quiz_attempt = QuizAttempt.objects.get(id=pk)
+        # An assigned quiz isn't finished until every wrong answer has been redone right.
+        # (Video quizzes have no redo step, so they finish as before.)
+        if quiz_attempt.quiz.quiz_type != "video" and attempt_is_assigned(quiz_attempt):
+            left = wrong_answers_left(quiz_attempt)
+            if left:
+                return Response({
+                    "error": "This is an assigned quiz: redo the wrong answers first.",
+                    "incorrect_count": left,
+                }, status=409)
         quiz_attempt.completion_status = "completed"
         quiz_attempt.save()
-        # If the quiz is assigned to this student (in any of its assignments), mark that done too.
-        # The attempt's user_name may not match a real User (e.g. a guest).
-        user = User.objects.filter(username=quiz_attempt.user_name).first()
-        if user:
-            AssignmentStudent.objects.filter(assignment__quiz_id=quiz_attempt.quiz_id, user=user) \
-                .update(status="completed")
-
-        notify_parents(quiz_attempt)  # an assigned quiz: email the result to the parents
+        _complete_assignments(quiz_attempt)
+        # an assigned quiz: email the result to the parents
+        parents_notified = notify_parents(quiz_attempt)
         return Response({
             "message": "Quiz attempt has been marked as completed.",
             "quiz_attempt_id": pk,
+            "parents_notified": parents_notified,
         })
     except QuizAttempt.DoesNotExist:
         return Response({
@@ -2071,6 +2113,7 @@ def process_video_question_attempt(request, pk):
             # end of quiz
             quiz_attempt.completion_status = "completed"
             quiz_attempt.save()
+            _complete_assignments(quiz_attempt)
             notify_parents(quiz_attempt)  # an assigned quiz: email the result to the parents
             return Response({
                     "assessment_results": assessment_results,

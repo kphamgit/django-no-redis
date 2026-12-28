@@ -36,6 +36,7 @@ urlpatterns = [
     
     path("levels/", views.level_list, name="level-list"),
     path("categories/<int:category_id>/units/", views.UnitListView.as_view(), name="unit-list"),
+    path("categories/<int:category_id>/quiz_results/", views.category_quiz_results),  # the student's star per quiz
     path("quizzes/<int:pk>/", views.QuizDetailView.as_view(), name="quiz-detail"),  # pk is quiz_id
     #TextToSpeechView
     

@@ -1179,17 +1179,22 @@ def _notify_assignment_added(usernames, quiz):
 
 @api_view(["GET", "POST"])
 def assign_quiz(request, pk):
-    """GET: {"assigned_user_ids": [...]}, the users the quiz is already assigned to.
+    """GET: {"assigned_user_ids": [...], "completed_user_ids": [...]}: the users who have the quiz
+    still to do, and those who have done it (and haven't been given it again).
     POST: assigns the quiz to {"user_ids": [...]} (the teacher app's checkbox list) or, as before,
-    {"studentNames": "ann, bob"}. Users who already have the quiz are skipped, so nobody gets it
-    twice; no new assignment is made when nobody is left. Returns how many were assigned."""
+    {"studentNames": "ann, bob"}. Users who still have the quiz to do are skipped, so nobody has
+    it twice at once; a user who has completed it gets it again (a new row: the completed one
+    stays as history). No new assignment is made when nobody is left. Returns how many were
+    assigned."""
     try:
         quiz = Quiz.objects.select_related("unit__category").get(id=pk)
     except Quiz.DoesNotExist:
         return Response({"error": "Quiz not found for the given quiz_id."}, status=404)
-    already = set(AssignmentStudent.objects.filter(assignment__quiz=quiz).values_list("user_id", flat=True))
+    rows = AssignmentStudent.objects.filter(assignment__quiz=quiz)
+    already = set(rows.exclude(status="completed").values_list("user_id", flat=True))  # still to do
     if request.method == "GET":
-        return Response({"assigned_user_ids": sorted(already)})
+        done = set(rows.filter(status="completed").values_list("user_id", flat=True)) - already
+        return Response({"assigned_user_ids": sorted(already), "completed_user_ids": sorted(done)})
 
     if "user_ids" in request.data:
         ids = request.data.get("user_ids")
@@ -1209,7 +1214,7 @@ def assign_quiz(request, pk):
     skipped = len(users) - len(new_users)
     message = f"Assigned to {len(new_users)} student(s)."
     if skipped:
-        message += f" {skipped} already had this quiz."
+        message += f" {skipped} already had this quiz to do."
     return Response({"message": message, "assigned": len(new_users), "already_assigned": skipped})
 
 

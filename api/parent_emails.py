@@ -27,17 +27,20 @@ from .models import AssignmentStudent, Profile, QuizAttempt
 logger = logging.getLogger(__name__)
 
 MAX_PARENT_EMAILS = 5
+SEPARATE_WITH_COMMAS = "Separate parent emails with commas, e.g. mom@gmail.com, dad@gmail.com"
 VIETNAM = ZoneInfo("Asia/Ho_Chi_Minh")
 
 
 def clean_parent_emails(value):
-    """The addresses from a list, or a string with one per line or separated by commas or
-    semicolons: stripped, without duplicates (case ignored), in the given order. Raises ValueError
-    with a message for the teacher for a bad address or too many."""
+    """The addresses from a list, or a string of them separated by commas: stripped, without
+    duplicates (case ignored), in the given order. Raises ValueError with a message for the teacher
+    for a bad address, another separator (a new line, a semicolon, only spaces) or too many."""
     if value is None:
         return []
     if isinstance(value, str):
-        parts = value.replace(";", ",").replace("\n", ",").split(",")
+        parts = value.split(",")
+        if "\n" in value or ";" in value or any(len(p.split()) > 1 for p in parts):
+            raise ValueError(SEPARATE_WITH_COMMAS)
     elif isinstance(value, (list, tuple)):
         parts = value
     else:
@@ -124,23 +127,26 @@ def _in_background(fn, *args):
 def notify_parents(attempt):
     """Emails the student's parents the result of a just-finished attempt, if the quiz is assigned
     to the student, they have parent emails, and this attempt hasn't been emailed. Never raises:
-    the student's quiz must finish whatever happens here."""
+    the student's quiz must finish whatever happens here. Returns True when the email is on its
+    way (the student app then says so), False otherwise."""
     try:
         user = User.objects.filter(username=attempt.user_name).first()
         if user is None:
-            return
+            return False
         profile = Profile.objects.filter(user=user).first()
         recipients = list(getattr(profile, "parent_emails", None) or [])
         if not recipients:
-            return
+            return False
         if not AssignmentStudent.objects.filter(user=user, assignment__quiz_id=attempt.quiz_id).exists():
-            return
+            return False
         # Claim the attempt: only the first "completed" call sends.
         claimed = QuizAttempt.objects.filter(id=attempt.id, parent_emailed_at__isnull=True) \
             .update(parent_emailed_at=timezone.now())
         if not claimed:
-            return
+            return False
         subject, body = build_message(attempt, user)
         transaction.on_commit(lambda: _in_background(_send, subject, body, recipients, attempt.id))
+        return True
     except Exception:
         logger.exception("Preparing the parents' email for quiz attempt %s failed", attempt.id)
+        return False

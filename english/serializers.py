@@ -6,6 +6,9 @@ import json
 from .utils import hyphenation, respell_in_vietnamese
 from .word_audio import word_key
 
+# The question formats (see the teacher app's questionFormats.ts); 9 is the older Shadowing.
+QUESTION_FORMATS = set(range(1, 18))
+
 class AudioSerializer(serializers.ModelSerializer):
     """An audio as the API returns it: the p2p-voice-chat server's shape, plus made_for,
     shadowing_options, created_by (user name) and question_count (how many questions use it)."""
@@ -42,6 +45,13 @@ class QuestionSerializer(serializers.ModelSerializer):
         # A Phonics question (15) is scored by its content, so it must be readable ("z, z, is").
         from api.phonics_views import PHONICS_QUESTION_FORMAT, question_target, target_sound_list
         format = attrs.get("format", getattr(self.instance, "format", None))
+        if "format" in attrs and attrs["format"] not in QUESTION_FORMATS:
+            raise serializers.ValidationError({"error": f"There is no question format {attrs['format']}."})
+        # A question changed to another format (the Edit view's Change): the old format's scoring
+        # options and Hide the text don't apply to the new one, unless they're sent with it.
+        if self.instance is not None and "format" in attrs and attrs["format"] != self.instance.format:
+            attrs.setdefault("scoring_options", None)
+            attrs.setdefault("hide_text", False)
         # Its target sound(s), tidied up: "s, z" is saved as "s,z"; at most two.
         if format == PHONICS_QUESTION_FORMAT and isinstance(attrs.get("scoring_options"), dict) \
                 and "target_sound" in attrs["scoring_options"]:

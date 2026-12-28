@@ -1,5 +1,6 @@
 from django.contrib.auth.models import User
 from rest_framework import serializers
+from .assignments import attempt_is_assigned
 from .models import Category, Level, Unit, Quiz, QuestionAttempt, QuizAttempt, Assignment, AssignmentStudent, Card
 from english.serializers import QuizSerializer, VideoSegmentSerializer, UnitSerializer
 
@@ -39,7 +40,14 @@ class QuizDetailSerializer(serializers.ModelSerializer):
 class QuizAttemptSerializer(serializers.ModelSerializer):
     class Meta:
         model = QuizAttempt
-        fields = ["id", "quiz_id", "user_name",  "score", "created_at", "updated_at", "completion_status", "errorneous_questions", "review_state"]
+        fields = ["id", "quiz_id", "user_name",  "score", "created_at", "updated_at", "completion_status", "errorneous_questions", "review_state", "assigned"]
+
+    # True when the quiz is assigned to the student: they must then redo their wrong answers
+    # until all are right before the quiz counts as finished (see mark_quiz_attempt_completed).
+    assigned = serializers.SerializerMethodField()
+
+    def get_assigned(self, attempt):
+        return attempt_is_assigned(attempt)
         
 class QuestionAttemptSerializer(serializers.ModelSerializer):
     class Meta:
