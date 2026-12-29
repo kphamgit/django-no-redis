@@ -40,10 +40,18 @@ def check_cloze(user_answer, answer_key, options):
     answer_key_parts = [part.strip() for part in answer_key.split('/')]
     user_answer_parts = [part.strip() for part in user_answer.split('/')]
 
-    # Ensure both arrays are the same size
+    # A key with a different number of parts than the student's blanks is the question's fault (e.g. a
+    # blank left out when it was made): the answers can't be matched to their blanks, so every blank
+    # is marked wrong (score 0), one result per blank, for the student's explanation to show.
     if len(user_answer_parts) != len(answer_key_parts):
-        print("Error: user_answer_parts and answer_key_parts are not the same size.")
-        return False  # or handle the mismatch appropriately
+        print(f"check_cloze: the answer key has {len(answer_key_parts)} parts for {len(user_answer_parts)} "
+              f"blanks: marked wrong. answer_key={answer_key!r}")
+        return [{
+            "user_answer": user_part,
+            "answer_key": answer_key_parts[i] if i < len(answer_key_parts) else "",
+            "error_flag": True,
+            "score": 0,
+        } for i, user_part in enumerate(user_answer_parts)]
 
     # Collect detailed comparison information
     cloze_question_results = []
