@@ -206,6 +206,30 @@ class CheckVerdictsTests(TestCase):
         self.assertRegex(out, r"Live IPA\s+1\s+1\s+0 of 1 \(0%\)\s+1 of 1 \(100%\)")
         self.assertIn("1 checks now agree that didn't, 0 no longer agree", out)
 
+    def test_live_ipa_rescores_the_plain_ipa_when_kept(self):
+        # typed with aliases ("shɪp, sheep"); the plain IPA kept with the take is what's re-scored
+        take = f"{ROOT}audios/student_ipa_recordings/ipa2/minh_attempt1"
+        self.s3.put_object(Bucket="b", Key=take + ".wav", Body=b"wav-ipa")
+        put_json(self.s3, take + ".json", {
+            "user_name": "minh",
+            "exercise": {"items": ["shɪp", "sheep"], "exact_items": ["ʃ-ɪ-p", "ʃ-iː-p"], "target_sound": "iː"},
+            "score": {"overall_score": 40, "grade": "Try Again", "sounds": [
+                {"target": "shɪp", "score": 90, "grade": "Excellent", "missing": False, "counts": False},
+                {"target": "sheep", "score": 40, "grade": "Try Again", "missing": False, "counts": True, "passed": False}]}})
+        put_json(self.s3, take + ".judgement.json", {"words": [
+            {"index": 2, "said_correctly": True, "heard": ""}], "comment": ""})
+        calls = []
+
+        def analyser(method, path, data=None, files=None):
+            calls.append((path, data))
+            return {"overall_score": 85, "occurrences": [
+                {"target": "ʃ-ɪ-p", "score": 90, "counts": False},
+                {"target": "ʃ-iː-p", "score": 85, "counts": True, "passed": True}]}, None
+
+        with patch.object(phonics_views, "_analyser", side_effect=analyser):
+            self.run_command("--source", "live_ipa", "--rescore")
+        self.assertEqual(calls, [("/api/v1/phonics/ipa/score", {"target": "ʃ-ɪ-p, ʃ-iː-p", "target_sound": "iː"})])
+
     def test_slow_speaking_questions(self):
         # "He is happy" (target /z/): "is" passed, he|is separated, is|happy the app couldn't tell. The
         # teacher: "is" said wrong, he|is linked, is|happy separated.

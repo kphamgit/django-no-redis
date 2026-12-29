@@ -233,11 +233,16 @@ def rescore_live_phonics(record, audio):
 
 
 def rescore_live_ipa(record, audio):
-    """As the student app scores a live IPA take: the items sent, joined, and the target sound."""
+    """As the student app scores a live IPA take: the items sent, joined, and the target sound.
+    Takes kept since 2026-12-28 also have the items in plain IPA (exact_items: "ʃ-iː-p"), which
+    read the same whatever the alias list says; those are used when every item has one, else the
+    items as the teacher typed them (read with today's alias list)."""
     exercise = record.get("exercise") or {}
     if not exercise.get("items"):
         raise RuntimeError("what was sent wasn't kept")
-    form = {"target": ", ".join(exercise["items"])}
+    exact = exercise.get("exact_items") or []
+    items = exact if exact and len(exact) == len(exercise["items"]) and all(exact) else exercise["items"]
+    form = {"target": ", ".join(items)}
     if exercise.get("target_sound"):
         form["target_sound"] = exercise["target_sound"]
     result, error = pv._analyser("POST", "/api/v1/phonics/ipa/score", data=form,

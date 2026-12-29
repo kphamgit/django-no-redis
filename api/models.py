@@ -415,3 +415,21 @@ class StudentShadowing(models.Model):
 
     def __str__(self):
         return f"{self.user_name} #{self.attempt}: {self.sentence[:40]}"
+
+
+class PhonemeForm(models.Model):
+    """One English sound (PhonicsAnalyser's IPA, e.g. "ʃ") and how it's written in the apps: `label` is
+    what students see in place of the IPA symbol and also what teachers can type for it in IPA
+    Training; `shorthands` are extra forms teachers can type. A blank label shows the IPA symbol.
+    Edited in the teacher app (Phoneme Aliases); see api/phoneme_aliases.py."""
+    ipa = models.CharField(max_length=10, unique=True)
+    label = models.CharField(max_length=10, blank=True, default="")
+    shorthands = models.JSONField(default=list, blank=True)
+    example = models.CharField(max_length=60, blank=True, default="")  # e.g. "she, nation"
+    position = models.PositiveIntegerField(default=0)  # the table's order
+
+    class Meta:
+        ordering = ["position", "id"]
+
+    def __str__(self):
+        return f"/{self.ipa}/ {self.label}"

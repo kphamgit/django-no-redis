@@ -61,6 +61,7 @@ class IpaViewsTests(SimpleTestCase):
         body = json.loads(resp.content)
         self.assertEqual(body["items"], ["neɪshần"])
         self.assertEqual(body["canonical_items"], ["nˈeɪʃən"])
+        self.assertEqual(body["exact_items"], ["n-ˈeɪ-ʃ-ə-n"])
         self.assertTrue(body["show_ipa"])
         self.assertFalse(body["normalize"])  # raw takes unless asked
         self.assertEqual(self.redis.published[-1][1]["message_type"], "ipa_prompt")
@@ -86,6 +87,7 @@ class IpaViewsTests(SimpleTestCase):
         kept = {c.kwargs["Key"]: c.kwargs["Body"] for c in self.s3.put_object.call_args_list}
         record = json.loads(kept[next(k for k in kept if k.endswith("student1_attempt1.json"))])
         self.assertEqual(record["exercise"]["items"], ["neɪshần"])
+        self.assertEqual(record["exercise"]["exact_items"], ["n-ˈeɪ-ʃ-ə-n"])  # alias-proof plain IPA
         self.assertEqual(record["score"]["overall_score"], 93.0)
 
         req_res = self.factory.get("/api/ipa/results/")
@@ -128,6 +130,14 @@ class IpaViewsTests(SimpleTestCase):
         self.assertIsNone(body["score"])
         self.assertTrue(body["recording_s3_key"].endswith("abc123/student1_attempt1.wav"))
         self.assertEqual(self.redis.published[-1][1]["message_type"], "ipa_result")
+
+    def test_exact_ipa_keeps_every_sound_apart(self):
+        # canonical "æthoʊm" would read back as æθoʊm (the "th" alias); the hyphens keep t and h
+        item = {"canonical_ipa": "æthoʊm", "phonemes": ["æ", "t", "h", "oʊ", "m"]}
+        self.assertEqual(ipa_views.exact_ipa(item), "æ-t-h-oʊ-m")
+        self.assertEqual(ipa_views.exact_ipa({"canonical_ipa": "ˈæpəl", "phonemes": ["æ", "p", "əl"]}), "ˈæ-p-əl")
+        self.assertIsNone(ipa_views.exact_ipa({"canonical_ipa": "xyz", "phonemes": ["æ"]}))
+        self.assertIsNone(ipa_views.exact_ipa({"canonical_ipa": "æ", "phonemes": []}))
 
     @patch("api.ipa_views.requests.post")
     def test_ipa_attempt_forwards_to_score_endpoint(self, mock_post):

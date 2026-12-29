@@ -91,7 +91,8 @@ class QuestionSerializer(serializers.ModelSerializer):
                                         **({"target_breaks": breaks} if breaks is not None else {})}
         if format == SLOW_SPEAKING_QUESTION_FORMAT and "content" in attrs:
             attrs["answer_key"] = (attrs.get("content") or "").strip()
-        # An IPA Cloze (16): the answer key is always made from the content's brackets, whoever saves it.
+        # An IPA Cloze (16): the answer key is always made from the content's brackets, whoever saves it,
+        # in plain IPA (so renaming a form in the phoneme list later doesn't change it).
         from api import ipa_cloze
         if format == ipa_cloze.IPA_CLOZE_FORMAT and ({"content", "answer_key", "format"} & attrs.keys() or self.instance is None):
             content = attrs.get("content", getattr(self.instance, "content", ""))
@@ -100,7 +101,7 @@ class QuestionSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"error": problem})
             attrs["answer_key"] = ipa_cloze.answer_key(content)
         if format == ipa_cloze.IPA_CLOZE_FORMAT and "scoring_options" in attrs:
-            # The symbol buttons students see: only symbols the list lets them type as is.
+            # The buttons students see, by sound (IPA): only sounds that can be buttons.
             attrs["scoring_options"] = ipa_cloze.clean_options(attrs["scoring_options"])
         return attrs
 

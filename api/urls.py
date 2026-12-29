@@ -3,6 +3,8 @@ from . import views
 from . import phonics_views
 from . import slow_speaking_views
 from . import ipa_views
+from . import word_ipa
+from . import phoneme_aliases
 from . import shadowing_views
 from . import playground_views
 from . import azure_pronunciation_views
@@ -130,6 +132,8 @@ urlpatterns = [
     path("ipa/live_takes/", ipa_views.ipa_live_takes, name="ipa-live-takes"),
     path("ipa/judge_live_take/", ipa_views.ipa_judge_live_take, name="ipa-judge-live-take"),
     path("ipa/delete_live_takes/", ipa_views.ipa_delete_live_takes, name="ipa-delete-live-takes"),
+    path("ipa/words/", word_ipa.words_ipa, name="ipa-words"),  # English words -> IPA (CMU)
+    path("phoneme_aliases/", phoneme_aliases.phoneme_aliases, name="phoneme-aliases"),  # the one alias list
 
     # Azure Speech Pronunciation Assessment (teacher evaluation tab)
     path("azure-pronunciation/status/", azure_pronunciation_views.azure_pronunciation_status, name="azure-pronunciation-status"),

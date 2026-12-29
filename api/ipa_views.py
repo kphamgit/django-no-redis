@@ -6,7 +6,7 @@ WebSocket message types `ipa_prompt` / `ipa_result`).
 
 Validates teacher-sent IPA strings dynamically against VoiceAnalyzer's
 `/api/v1/phonics/ipa/preview`, so adding new custom shorthands in PhonicsAnalyser's
-`assets/ipa/aliases.json` works immediately without changing or redeploying Django.
+alias list (teacher app → Phoneme Aliases, api/phoneme_aliases.py) works immediately.
 """
 
 from collections import OrderedDict
@@ -89,7 +89,7 @@ def ipa_config(request):
 
 @api_view(["GET"])
 def ipa_preview(request):
-    """Preview how an IPA string tokenizes using the active `assets/ipa/aliases.json`."""
+    """Preview how an IPA string tokenizes using the active alias list (api/phoneme_aliases.py)."""
     target = unicodedata.normalize("NFC", (request.query_params.get("target") or "").strip())
     if not target:
         return JsonResponse({"error": "target query parameter is required."}, status=400)
@@ -236,6 +236,25 @@ def _score_ipa_audio(audio_bytes, filename, content_type, form_data):
         return None, JsonResponse({"error": "Invalid JSON from phonics assessment server."}, status=502)
 
 
+def exact_ipa(item):
+    """A parsed item (PhonicsAnalyser's preview) written so it reads back the same whatever the alias
+    list says: its sounds joined by "-", the stressed vowel marked ˈ as in canonical_ipa
+    ("néɪshần" -> "n-ˈeɪ-ʃ-ə-n", "æt-hoʊm" -> "æ-t-h-oʊ-m"; canonical_ipa "æthoʊm" would read back
+    as æθoʊm). None when the item's canonical_ipa and phonemes don't line up."""
+    phonemes = [str(p) for p in (item.get("phonemes") or [])]
+    canonical = str(item.get("canonical_ipa") or "")
+    if not phonemes:
+        return None
+    parts, pos = [], 0
+    for ph in phonemes:
+        part = "ˈ" + ph if canonical.startswith("ˈ" + ph, pos) else ph
+        if not canonical.startswith(part, pos):
+            return None
+        parts.append(part)
+        pos += len(part)
+    return "-".join(parts) if pos == len(canonical) else None
+
+
 @api_view(["POST"])
 def ipa_send(request):
     """Teacher only. Validate and broadcast an IPA Training prompt (`ipa_prompt`) to students.
@@ -250,7 +269,7 @@ def ipa_send(request):
     if not raw_target:
         return JsonResponse({"error": "Enter at least one IPA sound or word."}, status=400)
 
-    # Validate dynamically through PhonicsAnalyser so newly added `aliases.json` twists
+    # Validate dynamically through PhonicsAnalyser so newly added alias-list forms
     # are supported immediately with zero Django changes.
     preview_url = f"{VOICE_ANALYZER_URL}/api/v1/phonics/ipa/preview"
     try:
@@ -279,6 +298,9 @@ def ipa_send(request):
 
     items = [str(it.get("display_text") or "").strip() for it in parsed_items if it.get("display_text")]
     canonical_items = [str(it.get("canonical_ipa") or "") for it in parsed_items]
+    # The items in plain IPA that later alias-list changes can't alter: kept with the takes, and
+    # what the live_ipa regression re-scores (None in the list when an item couldn't be written so).
+    exact_items = [exact_ipa(it) for it in parsed_items if it.get("display_text")]
 
     target_sound = unicodedata.normalize("NFC", str(request.data.get("target_sound") or "").strip()) or None
     if target_sound:
@@ -308,6 +330,7 @@ def ipa_send(request):
         "target": ", ".join(items),
         "items": items,
         "canonical_items": canonical_items,
+        "exact_items": exact_items,
         "show_ipa": show_ipa,
         "video_id": video_id,
         "target_sound": target_sound,
@@ -375,7 +398,7 @@ def ipa_submit(request):
     # The take with what was sent, next to the recording (<user>_attempt<n>.json), for the teacher
     # app's Live IPA Recordings after Redis has dropped it. A failed upload is only logged.
     try:
-        record = {**take, "exercise": {k: exercise.get(k) for k in ("items", "show_ipa", "target_sound", "normalize")}}
+        record = {**take, "exercise": {k: exercise.get(k) for k in ("items", "exact_items", "show_ipa", "target_sound", "normalize")}}
         _s3().put_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=s3_key[:-len(".wav")] + ".json",
                          Body=json.dumps(record, ensure_ascii=False, indent=2).encode("utf-8"),
                          ContentType="application/json")
@@ -463,7 +486,7 @@ def ipa_cloze_preview(request):
 
 @api_view(["GET"])
 def ipa_cloze_symbols(request):
-    """IPA Cloze (format 16): {buttons, ipa}: what can be a button above the blanks (IPA symbols typed
-    as is and multi-letter shorthand, api/ipa_cloze.symbol_buttons) and the IPA each stands for."""
+    """IPA Cloze (format 16): {buttons: [{ipa, text}]}: the sounds that can be a button above the blanks
+    (api/ipa_cloze.symbol_buttons), each typing its text (the sound's label, else its IPA symbol)."""
     from api import ipa_cloze
     return JsonResponse(ipa_cloze.buttons_with_ipa())
