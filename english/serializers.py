@@ -105,6 +105,20 @@ class QuestionSerializer(serializers.ModelSerializer):
             attrs["scoring_options"] = ipa_cloze.clean_options(attrs["scoring_options"])
         return attrs
 
+class StudentQuestionSerializer(QuestionSerializer):
+    """A question as students get it (api/views.py): if its quiz has a timeout (Quiz.timeout, not
+    null or 0), that is its timeout. The teacher app gets each question's own (QuestionSerializer)."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        # One query per quiz, not per question, when a quiz's questions are serialized together.
+        cache = self.root.__dict__.setdefault("_quiz_timeouts", {})
+        if instance.quiz_id not in cache:
+            cache[instance.quiz_id] = Quiz.objects.filter(id=instance.quiz_id).values_list("timeout", flat=True).first()
+        if cache[instance.quiz_id]:
+            data["timeout"] = cache[instance.quiz_id]
+        return data
+
 class UnitSerializer(serializers.ModelSerializer):
     #quizzes = QuizSerializer(many=True, read_only=True)
     class Meta:
@@ -174,7 +188,7 @@ class QuizSerializer(serializers.ModelSerializer):
     class Meta:
         model = Quiz
         #fields = ["id", "unit_id", "name", "quiz_number", "video_url", "questions"]
-        fields = ["id", "unit_id", "name", "quiz_number", "video_url", "reading", "quiz_type", "description", "questions", "video_segments"]
+        fields = ["id", "unit_id", "name", "quiz_number", "video_url", "reading", "quiz_type", "description", "timeout", "questions", "video_segments"]
         
         extra_kwargs = {
            "questions": {"required": False},  # Make the "questions" field optional

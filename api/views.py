@@ -6,7 +6,8 @@ from django.contrib.auth.models import User
 from rest_framework import generics
 from api.serializers import UserSerializer, LevelWithCategoriesSerializer, \
      UnitWithQuizzesSerializer, QuizAttemptSerializer, QuizDetailSerializer, QuestionAttemptSerializer, CardSerializer
-from english.serializers import QuestionSerializer, UnitSerializer
+# Students get the quiz's timeout instead of a question's own, when the quiz has one.
+from english.serializers import StudentQuestionSerializer as QuestionSerializer, UnitSerializer
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from .models import Unit, Quiz, Question, QuizAttempt, QuestionAttempt, Level, Assignment, AssignmentStudent, Card, CardReview, ReviewLog
 from rest_framework.decorators import api_view

@@ -97,6 +97,9 @@ class Quiz(models.Model):
     reading = models.TextField(null=True, blank=True)  # rich-text/HTML: paragraphs and/or <img> pictures
     quiz_type = models.CharField(max_length=20, choices=QUIZ_TYPE_CHOICES, default="questions_only")
     description = models.TextField(null=True, blank=True)
+    # In milliseconds, like Question.timeout. Set (not null or 0): every question of the quiz uses it
+    # instead of its own (students only: StudentQuestionSerializer).
+    timeout = models.PositiveIntegerField(null=True, blank=True)
 
     def __str__(self):
         return self.name

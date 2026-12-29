@@ -747,10 +747,8 @@ class QuizEditView(generics.RetrieveUpdateAPIView):
     #queryset = Question.objects.filter(question_id=question_id)  # Add this line
     def perform_update(self, serializer):
         if serializer.is_valid():
-            #("Serializer is valid")
-            serializer.save(
-                name=self.request.data.get('name'),
-            )
+            # Only the fields sent are changed (a PATCH of just the timeout keeps the name).
+            serializer.save()
         else:
             print(serializer.errors)
             
