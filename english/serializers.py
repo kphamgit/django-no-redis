@@ -1,10 +1,7 @@
 from rest_framework import serializers
 #from .models import Note
-from api.models import Audio, Unit, Quiz, Question, Card, Category, Level, VideoSegment, DictEntry, PartOfSpeech, Sense, Example, Idiom
+from api.models import Audio, Unit, Quiz, Question, Card, Category, Level, VideoSegment
 from django.contrib.auth.models import User
-import json
-from .vietdict import VietDictUnavailable, lookup_one
-from .word_audio import word_key
 
 # The question formats (see the teacher app's questionFormats.ts); 9 is the older Shadowing.
 QUESTION_FORMATS = set(range(1, 18))
@@ -205,124 +202,5 @@ class VideoSegmentIdSerializer(serializers.ModelSerializer):
     class Meta:
         model = VideoSegment
         fields = ['id']  # Only include the 'id' field
-
-
-class ExampleSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Example
-        fields = ["id", "sense_id", "example_number", "difficulty_level", "sentence", "translation", "grammar_point"]
-        extra_kwargs = {
-            "sense_id": {"required": False},  # Make the "sense_id" field optional
-            # because sense_id will be set in the create method of SenseSerializer when creating Example objects from the nested data
-        }  
-
-class SenseSerializer(serializers.ModelSerializer):
-    examples = ExampleSerializer(many=True, required=False)  # Use the nested serializer for examples, and make it optional
-    class Meta:
-        model = Sense
-        fields = ["id", "pos_id", "sense_number", "definition", "cross_reference", "grammar", "related_words", "examples"]
-        extra_kwargs = {
-            "pos_id": {"required": False},  # Make the "pos_id" field optional
-            # because pos_id will be set in the create method of PartOfSpeechSerializer when creating Sense objects from the nested data
-        }
-        
-    def create(self, validated_data):
-        examples_data = validated_data.pop("examples", [])   # pop should happend before creating the Sense object,
-        # note: pop remove the "examples" key from validated_data, so that it won't cause an error
-        # when creating the Sense object with the remaining validated_data
-        sense = Sense.objects.create(**validated_data) 
-        # now use the examples_data (popped from validated_data above) to create Example objects,
-        for example_data in examples_data:
-            Example.objects.create(sense=sense, **example_data)
-            
-        return sense
-    
-class IdiomSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Idiom
-        fields = ["id", "pos_id", "phrase", "translation"]
-        
-        
-#   fields = ["id", "head_word", "hyphenation", "pron_code", "amevar_pron", "frequency", "part_of_speech", "grammar", "senses"]
-class PartOfSpeechSerializer(serializers.ModelSerializer):
-    senses = SenseSerializer(many=True)
-    idioms = IdiomSerializer(many=True, required=False)  # Use the nested serializer for idioms, and make it optional
-    class Meta:
-        model = PartOfSpeech
-        unique_together = ("dict_entry", "name")  # Ensure that the combination of dict_entry and name is unique
-        fields = ["id", "name", "dict_entry_id", "pron_code", "amevar_pron", "viet_pron_code", "viet_pron_code_standard", "viet_pron_regional_variant", "frequency", "grammar", "video_url", "audio_blob", "senses", "idioms"]
-        extra_kwargs = {
-            "pron_code": {"required": False},
-            "viet_pron_code": {"required": False},
-            "viet_pron_code_standard": {"required": False},
-            "viet_pron_regional_variant": {"required": False},
-            "video_url": {"required": False},
-            "audio_blob": {"read_only": True},
-        }
-    
-    def create(self, validated_data):
-        senses_data = validated_data.pop("senses", [])
-        idioms_data = validated_data.pop("idioms", [])
-        # Auto-fill the Vietnamese pronunciation from the head word: ARPAbet phonemes
-        # (cmudict) -> Vietnamese, stored as a JSON array of syllable-hyphenated
-        # alternatives. Generate BOTH forms -- the American/flapped (viet_pron_code,
-        # T -> đ) and the STANDARD/non-flapped (viet_pron_code_standard, keeps t) --
-        # when the caller didn't supply them and the word is in cmudict.
-        # The codes come from VietDictionary (english/vietdict.py); when it can't be reached the
-        # entry is saved without them, and `manage.py backfill_viet_pron` fills them in later.
-        dict_entry = validated_data.get("dict_entry")
-        if dict_entry:
-            pos_name = validated_data.get("name")
-            wanted = [(field, column) for field, column in (("viet", "viet_pron_code"),
-                                                            ("viet_standard", "viet_pron_code_standard"))
-                      if not validated_data.get(column)]
-            if wanted:
-                try:
-                    codes = lookup_one(dict_entry.head_word, pos_name, [field for field, _ in wanted])
-                except VietDictUnavailable as e:
-                    print(f"dictionary: no Vietnamese code for {dict_entry.head_word!r} [{pos_name}]:", e)
-                    codes = {}
-                for field, column in wanted:
-                    if codes.get(field):
-                        validated_data[column] = json.dumps(codes[field], ensure_ascii=False)
-        pos = PartOfSpeech.objects.create(**validated_data)
-        for sense_data in senses_data:
-            sense_data['pos'] = pos  # set the pos field of sense_data to the PartOfSpeech object we just created
-            SenseSerializer().create(sense_data)
-        
-        for idiom_data in idioms_data:
-            idiom_data['pos'] = pos
-            IdiomSerializer().create(idiom_data)
-            
-        return pos
-    
-    
-class DictEntrySerializer(serializers.ModelSerializer):
-    part_of_speeches = PartOfSpeechSerializer(many=True)  # Use the nested serializer
-    class Meta:
-        model = DictEntry
-        fields = ["head_word", "hyphenated", "source", "audio_voices", "audio_key", "part_of_speeches"]
-        extra_kwargs = {"audio_voices": {"read_only": True}}
-
-    # The word's audio file name (no ".mp3"): elevenlabs/<voice>/<audio_key>.mp3 (english/word_audio.py).
-    audio_key = serializers.SerializerMethodField()
-
-    def get_audio_key(self, entry):
-        return word_key(entry.head_word)
-
-    def create(self, validated_data):
-        part_of_speeches_data = validated_data.pop("part_of_speeches", [])
-        # Auto-fill the hyphenation from the head word if the caller didn't supply one.
-        # (VietDictionary; left blank when it can't be reached.)
-        if not validated_data.get("hyphenated"):
-            try:
-                validated_data["hyphenated"] = lookup_one(validated_data["head_word"], None, ["hyphenation"])["hyphenation"]
-            except VietDictUnavailable as e:
-                print(f"dictionary: no hyphenation for {validated_data['head_word']!r}:", e)
-        dict_entry = DictEntry.objects.create(**validated_data)
-        for pos_data in part_of_speeches_data:
-            pos_data['dict_entry'] = dict_entry
-            PartOfSpeechSerializer().create(pos_data)
-        return dict_entry
     
     

@@ -1490,17 +1490,7 @@ def tokenize_text(request):
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=500)
 
-    """
-     # exact match — raises DoesNotExist if not found
-        query = DictEntry.objects.get(head_word=word)
-        serializer = DictEntrySerializer(query)
 
-        # or, case-insensitive, returns None if not found
-        #query = DictEntry.objects.filter(head_word__icontains=word).first()
-        
-        return JsonResponse(serializer.data)
-    """
-    
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def populate_longman_dictionary(request):
