@@ -1,9 +1,10 @@
 """Backfill PartOfSpeech.viet_pron_code for dictionary entries created before the
 value was auto-generated on creation.
 
-Uses the SAME helper the serializer uses -- respell_in_vietnamese(head_word,
-part_of_speech=pos.name) -- so POS-specific rules apply and the result matches
-what a freshly-created entry would get. Only rows with an empty viet_pron_code
+Asks VietDictionary for the codes the same way the serializer does (english/vietdict.py:
+the head word with pos.name), so POS-specific rules apply and the result matches what a
+freshly-created entry would get; 500 rows per request. Stops with an error when the service
+can't be reached. Only rows with an empty viet_pron_code
 are touched (so hand-edited values are never clobbered), unless --overwrite is
 given. Words not in cmudict have no pronunciation to generate and are skipped.
 
@@ -15,11 +16,11 @@ Usage:
 """
 import json
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 
 from api.models import PartOfSpeech
-from english.utils import respell_in_vietnamese
+from english.vietdict import VietDictUnavailable, lookup
 
 VIET_DICT_SOURCE = "ho-ngoc-duc-stardict"
 
@@ -60,11 +61,18 @@ class Command(BaseCommand):
         self.stdout.write(f"Scanning {total} part-of-speech row(s) for source {source!r} {scope}...")
 
         updated = skipped = 0
-        for pos in qs:
+        rows = list(qs)
+        codes = []
+        try:
+            for i in range(0, len(rows), 500):
+                chunk = rows[i:i + 500]
+                codes += lookup([(pos.dict_entry.head_word, pos.name) for pos in chunk], ["viet", "viet_standard"])
+        except VietDictUnavailable as e:
+            raise CommandError(f"VietDictionary can't be reached, nothing was changed: {e}")
+        for pos, code in zip(rows, codes):
             head_word = pos.dict_entry.head_word
             # American/flapped (T -> đ) and STANDARD/non-flapped (keeps t).
-            flapped = respell_in_vietnamese(head_word, part_of_speech=pos.name, flap_t=True)
-            standard = respell_in_vietnamese(head_word, part_of_speech=pos.name, flap_t=False)
+            flapped, standard = code["viet"], code["viet_standard"]
             if not flapped and not standard:
                 skipped += 1
                 self.stdout.write(f"  skip (not in cmudict): {head_word!r} [{pos.name}]")

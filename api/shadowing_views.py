@@ -71,7 +71,7 @@ def _helper_words(value):
     return {str(k).strip().lower(): str(v).strip() for k, v in value.items() if str(k).strip() and str(v).strip()}
 
 
-# spaCy's part of speech -> the label english/cmu_to_viet.py understands. Only noun and verb
+# spaCy's part of speech -> the label VietDictionary's code rules understand. Only noun and verb
 # change a code (e.g. record: noun rớ-kồ(r)đ, verb rờ-kố(r)đ); AUX is a helping verb (has, is,
 # will). Every other tag is made without a part of speech.
 _SPACY_POS = {"VERB": "verb", "AUX": "verb", "NOUN": "noun"}
@@ -174,10 +174,12 @@ def _sentence_viet_words(sentence):
         American/flapped form) exactly as stored, so hand edits show up: the entry for that
         part of speech (record as a verb -> the verb entry), else the word's first entry.
         "from": "dictionary".
-      - any other word gets a code made on the fly: english/cmu_to_viet.py's SIMPLIFIED version
-        for that part of speech (only noun and verb change a code). "from": "generated".
-    "code" is None for a word in neither (display only: a failure never stops sending)."""
-    from english.cmu_to_viet import respell_in_vietnamese
+      - any other word gets a code made on the fly by VietDictionary (english/vietdict.py; the
+        SIMPLIFIED version) for that part of speech (only noun and verb change a code), all in one
+        request. "from": "generated".
+    "code" is None for a word in neither, or when VietDictionary can't be reached (display only:
+    a failure never stops sending)."""
+    from english.vietdict import VietDictUnavailable, lookup
 
     sentence = (sentence or "")[:1000]
     matches = list(re.finditer(r"[A-Za-z']+", sentence))
@@ -189,22 +191,25 @@ def _sentence_viet_words(sentence):
         print("shadowing: dictionary lookup for Vietnamese codes failed:", e)
         saved = {}
 
-    made = {}  # (word, part of speech) -> generated code, so a repeated word is made once
+    # (word, part of speech) -> generated code (the first alternative), each asked for once
+    needed = list(dict.fromkeys(
+        (m.group().lower().strip("'"), _SPACY_POS.get(tag)) for m, tag in zip(matches, tags)
+        if m.group().lower().strip("'") and m.group().lower().strip("'") not in saved
+    ))
+    made = {}
+    if needed:
+        try:
+            for key, item in zip(needed, lookup(needed, ["viet"])):
+                made[key] = next((c for c in item["viet"] if c), None)
+        except VietDictUnavailable as e:  # display only: never fail sending over it
+            print("shadowing: no Vietnamese codes made:", e)
     out = []
     for m, tag in zip(matches, tags):
         w = m.group().lower().strip("'")
         if w in saved:
             out.append({"word": m.group(), "pos": tag, "code": _pick_entry(saved[w], tag), "from": "dictionary"})
             continue
-        pos = _SPACY_POS.get(tag)
-        if (w, pos) not in made:
-            try:
-                alternatives = [c for c in respell_in_vietnamese(w, part_of_speech=pos, detailed=False) if c] if w else []
-            except Exception as e:  # display only: never fail sending over it
-                print(f"shadowing: Vietnamese code for {w!r} failed:", e)
-                alternatives = []
-            made[(w, pos)] = alternatives[0] if alternatives else None
-        out.append({"word": m.group(), "pos": tag, "code": made[(w, pos)], "from": "generated"})
+        out.append({"word": m.group(), "pos": tag, "code": made.get((w, _SPACY_POS.get(tag))), "from": "generated"})
     return out
 
 
@@ -440,14 +445,23 @@ def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes
     return evaluation, None
 
 
-def _hyphenated_syllables(word, syllable_count, stressed):
-    """The dictionary's syllable split of WORD (english.utils corrected_hyphenation: the Moby
-    list, else pyphen corrected to cmudict's syllable count) as a list, e.g. ["dad", "dy"], or
-    None when it doesn't have as many parts as the analyzer found syllables. Of two variants
-    (noun/verb, e.g. "pres-ent / pre-sent"), a 1st-syllable stress picks the closed one."""
-    from english.utils import corrected_hyphenation
+def _corrected_hyphenations(words):
+    """{word: its corrected hyphenation} from VietDictionary in one request (the Moby list, else
+    pyphen corrected to cmudict's syllable count; "pres-ent / pre-sent" for two variants).
+    Raises english.vietdict.VietDictUnavailable."""
+    from english.vietdict import lookup
 
-    variants = [v.strip() for v in corrected_hyphenation(word).split(" / ")]
+    words = list(dict.fromkeys(w for w in words if w))
+    return {item["word"]: item["corrected_hyphenation"]
+            for item in (lookup([(w, None) for w in words], ["corrected_hyphenation"]) if words else [])}
+
+
+def _hyphenated_syllables(hyphenated, syllable_count, stressed):
+    """A word's syllable split (its corrected hyphenation, _corrected_hyphenations) as a list,
+    e.g. ["dad", "dy"], or None when it doesn't have as many parts as the analyzer found
+    syllables. Of two variants (noun/verb, e.g. "pres-ent / pre-sent"), a 1st-syllable stress
+    picks the closed one."""
+    variants = [v.strip() for v in (hyphenated or "").split(" / ")]
     fitting = [v.lower().split("-") for v in variants if v and len(v.split("-")) == syllable_count]
     if not fitting:
         return None
@@ -461,15 +475,23 @@ def _hyphenated_syllables(word, syllable_count, stressed):
 def _hyphenate_words(words):
     """Adds "hyphenated" (the syllables as spelled, e.g. ["bas", "ket", "ball"], or None) to each
     stress word of an analyzer reply, for the result tables. Same rules as the p2p server's
-    addHyphenation: the word's letters only, as many parts as the syllables found."""
-    for w in words or []:
+    addHyphenation: the word's letters only, as many parts as the syllables found. One
+    VietDictionary request for all of them; when it can't be reached they're all None."""
+    words = words or []
+    keys = [re.sub(r"[^A-Za-z']", "", str(w.get("word", ""))).lower() for w in words]
+    try:
+        hyphenations = _corrected_hyphenations(keys)
+    except Exception as e:  # never let the dictionary break a result
+        print("shadowing: no hyphenation:", e)
+        hyphenations = {}
+    for w, word in zip(words, keys):
         pattern = (w.get("expected_pattern") or w.get("reference_pattern") or w.get("recorded_pattern") or "").split()
         count = w.get("syllable_count") or len(pattern)
-        word = re.sub(r"[^A-Za-z']", "", str(w.get("word", ""))).lower()
         try:
             w["hyphenated"] = (
                 _hyphenated_syllables(
-                    word, count, w.get("expected_stressed_syllable") or w.get("reference_stressed_syllable"),
+                    hyphenations.get(word), count,
+                    w.get("expected_stressed_syllable") or w.get("reference_stressed_syllable"),
                 )
                 if word and count and count > 1 else None
             )
@@ -1419,8 +1441,8 @@ def shadowing_word_stress(request):
     distinct stress pattern among the CMU pronunciations (two for record / present), first =
     the most common. stresses = the CMU digit per syllable (1 primary, 2 secondary, 0 none);
     hyphenated = the spelled syllables (["a", "pol", "o", "gy"]) or None when the hyphenation
-    doesn't have one part per syllable."""
-    from english.utils import _get_cmudict
+    doesn't have one part per syllable. Both from VietDictionary (503 when it can't be reached)."""
+    from english.vietdict import VietDictUnavailable, lookup_one
 
     if not request.user.is_staff:
         return JsonResponse({"error": "Teachers only."}, status=403)
@@ -1428,16 +1450,21 @@ def shadowing_word_stress(request):
     key = word.lower().replace("\u2019", "'")
     if not key:
         return JsonResponse({"error": "No word given."}, status=400)
+    try:
+        info = lookup_one(key, None, ["cmu", "corrected_hyphenation"])
+    except VietDictUnavailable as e:
+        print("shadowing_word_stress:", e)
+        return JsonResponse({"error": "The pronunciation service (VietDictionary) is unavailable."}, status=503)
     out = []
     seen = set()
-    for phonemes in _get_cmudict().get(key) or []:
+    for phonemes in info["cmu"]:
         stresses = [int(p[-1]) for p in phonemes if p[-1].isdigit()]
         if not stresses or tuple(stresses) in seen:
             continue
         seen.add(tuple(stresses))
         primary = stresses.index(1) + 1 if 1 in stresses else None
         try:
-            parts = _hyphenated_syllables(key, len(stresses), primary) if len(stresses) > 1 else [key]
+            parts = _hyphenated_syllables(info["corrected_hyphenation"], len(stresses), primary) if len(stresses) > 1 else [key]
         except Exception as e:  # never let the hyphenation break the lookup
             print("shadowing_word_stress: hyphenation failed for", key, e)
             parts = None

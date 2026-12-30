@@ -13,7 +13,8 @@ from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny, IsAdminUser
 
-from .utils import read_star_dict, hyphenation, scrape_longman_url, synthesize_azure_audio, get_s3_audio_url, syllabify, respell_in_vietnamese, modify_arpabet_stress, modify_arpabet_quality, corrected_hyphenation, corrected_hyphenation_for_pos
+from .utils import read_star_dict, scrape_longman_url, synthesize_azure_audio, get_s3_audio_url
+from .vietdict import VietDictUnavailable, lookup, lookup_one
 
 
 import boto3
@@ -1451,16 +1452,18 @@ def populate_viet_dictionary(request):
             # Handle form-data or x-www-form-urlencoded
             word = request.POST.get('word')
 
-        # TEST: verify syllabify() works during populate (remove once confirmed).
-        # _syl = syllabify(word)
-
-        # Same helper the serializer uses, so this matches the stored viet_pron_code exactly.
-        _viet = respell_in_vietnamese(word)
-
+        # From VietDictionary (english/vietdict.py), asked first so nothing is added when it can't
+        # be reached (the entry's Vietnamese codes and hyphenation come from it too).
+        # The code: the same as the serializer stores in viet_pron_code.
         # Debug aid: the raw ARPAbet phonemes (POS-independent, from cmudict).
         # The per-POS modified phonemes are added to each part of speech below.
-        _syl = syllabify(word)
-        _arpabet_original = _syl["phonemes"]
+        try:
+            _word_info = lookup_one(word, None, ["viet", "syllabify"])
+        except VietDictUnavailable as e:
+            print("populate_viet_dictionary:", e)
+            return JsonResponse({'error': 'The pronunciation service (VietDictionary) is unavailable. Try again in a moment.'}, status=503)
+        _viet = _word_info["viet"]
+        _arpabet_original = _word_info["syllabify"]["phonemes"]
 
         # Don't re-add a word that's already in this dictionary.
         if DictEntry.objects.filter(head_word=word, source="ho-ngoc-duc-stardict").exists():
@@ -1496,17 +1499,17 @@ def populate_viet_dictionary(request):
         # Debug aid: attach the POS-specific modified ARPAbet to each part of
         # speech, so the teacher sees exactly what produced its viet_pron_code
         # (e.g. the 2-syllable verb rule turning IH2..AO1 into IH9..AO0).
-        for _pos in client_data.get('part_of_speeches', []):
-            _after_vowels = modify_arpabet_quality(
-                list(_arpabet_original), _pos.get('name'), _syl["syllable_count"], word
-            )
-            _pos['arpabet_after_vowels'] = list(_after_vowels)
-            _pos['arpabet_modified'] = modify_arpabet_stress(
-                _after_vowels, _pos.get('name'), _syl["syllable_count"], word
-            )
-            _pipeline = []
-            respell_in_vietnamese(word, _pos.get('name'), steps=_pipeline)
-            _pos['pipeline'] = _pipeline
+        # (One VietDictionary request for all of them; left out if it fails now.)
+        _poses = client_data.get('part_of_speeches', [])
+        try:
+            _steps = lookup([(word, _pos.get('name')) for _pos in _poses], ["arpabet_steps", "trace"])
+        except VietDictUnavailable as e:
+            print("populate_viet_dictionary: no pipeline:", e)
+            _steps = []
+        for _pos, _info in zip(_poses, _steps):
+            _pos['arpabet_after_vowels'] = _info["arpabet_steps"]["after_vowels"]
+            _pos['arpabet_modified'] = _info["arpabet_steps"]["modified"]
+            _pos['pipeline'] = _info["trace"]
 
         return JsonResponse({
             'status': 'Vietnamese dictionary populated successfully.',
@@ -1567,35 +1570,45 @@ def read_dictionary(request):
                     .filter(user__username=user_name, card_id__in=card_by_sense.values())
                     .values_list('card_id', flat=True)
                 )
+            # The pronunciation pipeline (debug aids for the teacher), all from one VietDictionary
+            # request: each entry's word, then each of its parts of speech. When it can't be
+            # reached they're left out (and the stored hyphenation stays), so the lookup still works
+            # (the student's dictionary uses it too).
+            _items = []
             for entry in data:
-                # Debug aid: raw ARPAbet (POS-independent) + per-POS modified
-                # ARPAbet, so the teacher can inspect the pronunciation pipeline.
-                _syl = syllabify(entry.get('head_word', ''))
-                entry['arpabet_original'] = _syl['phonemes']
-                # Entry level: pyphen's original hyphenation (POS-independent).
                 _head = entry.get('head_word', '')
-                entry['hyphenated'] = hyphenation(_head)
+                _items.append((_head, None))
+                _items += [(_head, pos.get('name')) for pos in entry.get('part_of_speeches', [])]
+            try:
+                _infos = iter(lookup(_items, ["syllabify", "hyphenation", "arpabet_steps",
+                                              "corrected_hyphenation_for_pos", "trace"]))
+            except VietDictUnavailable as e:
+                print("read_dictionary: no pronunciation pipeline:", e)
+                _infos = None
+            for entry in data:
+                _info = next(_infos) if _infos else None
+                if _info:
+                    # Debug aid: raw ARPAbet (POS-independent) + per-POS modified
+                    # ARPAbet, so the teacher can inspect the pronunciation pipeline.
+                    entry['arpabet_original'] = _info['syllabify']['phonemes']
+                    # Entry level: pyphen's original hyphenation (POS-independent).
+                    entry['hyphenated'] = _info['hyphenation']
                 for pos in entry.get('part_of_speeches', []):
-                    # Pipeline steps, exposed for the teacher: cmudict (arpabet_original)
-                    # -> after vowel rules (arpabet_after_vowels) -> after stress rules
-                    # (arpabet_modified) -> Vietnamese (viet_pron_code).
-                    _after_vowels = modify_arpabet_quality(
-                        list(_syl['phonemes']), pos.get('name'), _syl['syllable_count'], entry.get('head_word', '')
-                    )
-                    pos['arpabet_after_vowels'] = list(_after_vowels)
-                    pos['arpabet_modified'] = modify_arpabet_stress(
-                        _after_vowels, pos.get('name'), _syl['syllable_count'], entry.get('head_word', '')
-                    )
-                    # Corrected (Moby) hyphenation chosen for THIS part of speech:
-                    # noun/verb homographs get the stress-matched variant, e.g.
-                    # present -> "pres-ent" (noun) vs "pre-sent" (verb).
-                    pos['hyphenated_corrected'] = corrected_hyphenation_for_pos(_head, pos.get('name'))
-                    # Full step-by-step pipeline (cmudict -> vowels -> stress ->
-                    # per-syllable render -> post-processing -> viet_pron_code) for
-                    # the teacher's "pipeline" modal.
-                    _pipeline = []
-                    respell_in_vietnamese(_head, pos.get('name'), steps=_pipeline)
-                    pos['pipeline'] = _pipeline
+                    _info = next(_infos) if _infos else None
+                    if _info:
+                        # Pipeline steps, exposed for the teacher: cmudict (arpabet_original)
+                        # -> after vowel rules (arpabet_after_vowels) -> after stress rules
+                        # (arpabet_modified) -> Vietnamese (viet_pron_code).
+                        pos['arpabet_after_vowels'] = _info['arpabet_steps']['after_vowels']
+                        pos['arpabet_modified'] = _info['arpabet_steps']['modified']
+                        # Corrected (Moby) hyphenation chosen for THIS part of speech:
+                        # noun/verb homographs get the stress-matched variant, e.g.
+                        # present -> "pres-ent" (noun) vs "pre-sent" (verb).
+                        pos['hyphenated_corrected'] = _info['corrected_hyphenation_for_pos']
+                        # Full step-by-step pipeline (cmudict -> vowels -> stress ->
+                        # per-syllable render -> post-processing -> viet_pron_code) for
+                        # the teacher's "pipeline" modal.
+                        pos['pipeline'] = _info['trace']
                     for sense in pos.get('senses', []):
                         card_id = card_by_sense.get(sense['id'])
                         sense['card_id'] = card_id

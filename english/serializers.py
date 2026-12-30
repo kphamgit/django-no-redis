@@ -3,7 +3,7 @@ from rest_framework import serializers
 from api.models import Audio, Unit, Quiz, Question, Card, Category, Level, VideoSegment, DictEntry, PartOfSpeech, Sense, Example, Idiom
 from django.contrib.auth.models import User
 import json
-from .utils import hyphenation, respell_in_vietnamese
+from .vietdict import VietDictUnavailable, lookup_one
 from .word_audio import word_key
 
 # The question formats (see the teacher app's questionFormats.ts); 9 is the older Shadowing.
@@ -268,17 +268,23 @@ class PartOfSpeechSerializer(serializers.ModelSerializer):
         # alternatives. Generate BOTH forms -- the American/flapped (viet_pron_code,
         # T -> đ) and the STANDARD/non-flapped (viet_pron_code_standard, keeps t) --
         # when the caller didn't supply them and the word is in cmudict.
+        # The codes come from VietDictionary (english/vietdict.py); when it can't be reached the
+        # entry is saved without them, and `manage.py backfill_viet_pron` fills them in later.
         dict_entry = validated_data.get("dict_entry")
         if dict_entry:
             pos_name = validated_data.get("name")
-            if not validated_data.get("viet_pron_code"):
-                flapped = respell_in_vietnamese(dict_entry.head_word, part_of_speech=pos_name, flap_t=True)
-                if flapped:
-                    validated_data["viet_pron_code"] = json.dumps(flapped, ensure_ascii=False)
-            if not validated_data.get("viet_pron_code_standard"):
-                standard = respell_in_vietnamese(dict_entry.head_word, part_of_speech=pos_name, flap_t=False)
-                if standard:
-                    validated_data["viet_pron_code_standard"] = json.dumps(standard, ensure_ascii=False)
+            wanted = [(field, column) for field, column in (("viet", "viet_pron_code"),
+                                                            ("viet_standard", "viet_pron_code_standard"))
+                      if not validated_data.get(column)]
+            if wanted:
+                try:
+                    codes = lookup_one(dict_entry.head_word, pos_name, [field for field, _ in wanted])
+                except VietDictUnavailable as e:
+                    print(f"dictionary: no Vietnamese code for {dict_entry.head_word!r} [{pos_name}]:", e)
+                    codes = {}
+                for field, column in wanted:
+                    if codes.get(field):
+                        validated_data[column] = json.dumps(codes[field], ensure_ascii=False)
         pos = PartOfSpeech.objects.create(**validated_data)
         for sense_data in senses_data:
             sense_data['pos'] = pos  # set the pos field of sense_data to the PartOfSpeech object we just created
@@ -307,8 +313,12 @@ class DictEntrySerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         part_of_speeches_data = validated_data.pop("part_of_speeches", [])
         # Auto-fill the hyphenation from the head word if the caller didn't supply one.
+        # (VietDictionary; left blank when it can't be reached.)
         if not validated_data.get("hyphenated"):
-            validated_data["hyphenated"] = hyphenation(validated_data["head_word"])
+            try:
+                validated_data["hyphenated"] = lookup_one(validated_data["head_word"], None, ["hyphenation"])["hyphenation"]
+            except VietDictUnavailable as e:
+                print(f"dictionary: no hyphenation for {validated_data['head_word']!r}:", e)
         dict_entry = DictEntry.objects.create(**validated_data)
         for pos_data in part_of_speeches_data:
             pos_data['dict_entry'] = dict_entry

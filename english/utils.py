@@ -230,19 +230,8 @@ def read_star_dict(word):
 import requests
 from bs4 import BeautifulSoup
 
-# Pronunciation helpers live in english/cmu_to_viet.py; re-exported here so
-# existing "from english.utils import ..." / "from .utils import ..." keep working.
-from .cmu_to_viet import (  # noqa: F401
-    hyphenation,
-    syllabify,
-    corrected_hyphenation,
-    corrected_hyphenation_for_pos,
-    arpabet_to_vietnamese,
-    respell_in_vietnamese,
-    modify_arpabet_stress,
-    modify_arpabet_quality,
-    _get_cmudict,
-)
+# The pronunciation helpers (hyphenation, CMU syllables, the Vietnamese code) moved to the
+# VietDictionary service on 2026-12-29: english/vietdict.py asks it.
 
 
 def scrape_longman_url(url):
