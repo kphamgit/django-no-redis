@@ -1516,9 +1516,25 @@ def sense_detail(request, pk):
 @api_view(["PATCH"])
 @permission_classes([IsAuthenticated])
 def update_part_of_speech(request, pk):
-    """Changes a part of speech's name, video_url, pron_code, amevar_pron or Vietnamese codes
-    (VietDictionary)."""
+    """Changes a part of speech's name, video_url, pron_code, amevar_pron, checked IPA or Vietnamese
+    codes (VietDictionary)."""
     return _pass("PATCH", f"/v1/parts-of-speech/{pk}", _body(request))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+def ipa_codes(request):
+    """{word, pos, ipa}: the Vietnamese codes an American IPA gives, for the teacher to look at before
+    saving (VietDictionary)."""
+    return _pass("POST", "/v1/ipa-codes", _body(request))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+def longman_ipa(request):
+    """{word}: only the word's IPA from Longman's website, for the teacher to check; saves nothing
+    (VietDictionary)."""
+    return _pass("POST", "/v1/longman-ipa", _body(request), timeout=90)
 
 
 @api_view(["PATCH"])

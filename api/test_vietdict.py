@@ -203,6 +203,21 @@ class DictionaryTests(TestCase):
         self.assertEqual([c[2] for c in service.calls],
                          [{"definition": "d"}, {"viet_pron_code": ["a"]}, {"sense_id": 3, "sentence": "s"}])
 
+    def test_ipa_codes_for_teachers(self):
+        service = self.serve({("POST", "/v1/ipa-codes"): (400, {"error": "bad"})})
+        body = {"word": "it", "pos": "pronoun", "ipa": "ɪt"}
+        res = self.teacher.post("/english/ipa-codes/", body, format="json")
+        self.assertEqual((res.status_code, res.json()), (400, {"error": "bad"}))
+        self.assertEqual([c[2] for c in service.calls], [body])
+        self.assertEqual(self.student.post("/english/ipa-codes/", body, format="json").status_code, 403)
+
+    def test_longman_ipa_for_teachers(self):
+        service = self.serve({("POST", "/v1/longman-ipa"): (404, {"error": "none"})})
+        res = self.teacher.post("/english/longman-ipa/", {"word": "it"}, format="json")
+        self.assertEqual((res.status_code, res.json()), (404, {"error": "none"}))
+        self.assertEqual([c[2] for c in service.calls], [{"word": "it"}])
+        self.assertEqual(self.student.post("/english/longman-ipa/", {"word": "it"}, format="json").status_code, 403)
+
     def test_a_card_from_a_sense(self):
         from api.models import Card
         service = self.serve({("GET", "/v1/senses/12/card"): (200, {"sense_id": 12, "head_word": "record",

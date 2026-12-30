@@ -210,6 +210,108 @@ def _sentence_viet_words(sentence):
     return out
 
 
+def _all_codes(saved):
+    """Every alternative of a saved code (a JSON array, or plain text), without blanks."""
+    if not saved:
+        return []
+    try:
+        value = json.loads(saved)
+    except ValueError:
+        value = saved
+    return [v.strip() for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v.strip()]
+
+
+def _viet_options(sentence):
+    """For the teacher's choice before sending: _sentence_viet_words(sentence), each word also with
+    "options", every code it could have: [{"code", "kind", "pos"}, ...], without repeats. The first
+    is the word's "code", which the students get unless the teacher picks another. kind: "main" (the
+    flapped T form), "clear_t" or "alternative" (typed by the teacher in the dictionary). pos: the
+    part of speech of the dictionary entry it's from (None for a code made on the fly)."""
+    from english.vietdict import VietDictUnavailable, call, lookup
+
+    words = _sentence_viet_words(sentence)
+    keys = [w["word"].lower().strip("'") for w in words]
+    entries = {}  # word -> [(label, [(kind, codes), ...]), ...], in _dictionary_codes' order
+    in_dictionary = list(dict.fromkeys(k for k, w in zip(keys, words) if w["from"] == "dictionary"))
+    made = {}  # (word, part of speech) -> [(kind, codes), ...]
+    needed = list(dict.fromkeys(
+        (k, _SPACY_POS.get(w["pos"])) for k, w in zip(keys, words) if w["from"] == "generated" and w["code"]
+    ))
+    try:
+        if in_dictionary:
+            status, answer = call("POST", "/v1/saved-codes", {"words": in_dictionary, "all_forms": True})
+            if status != 200:
+                raise VietDictUnavailable(f"VietDictionary saved codes: {status} {answer}")
+            for row in sorted(answer["rows"], key=lambda r: (r[1] != VIET_DICT_SOURCE, r[4])):
+                standard, alt, standard_alt = (list(row[5:8]) + [None] * 3)[:3]
+                entries.setdefault(row[0].lower(), []).append(((row[2] or "").strip(), [
+                    ("main", _all_codes(row[3])), ("clear_t", _all_codes(standard)),
+                    ("alternative", _all_codes(alt) + _all_codes(standard_alt)),
+                ]))
+        if needed:
+            for key, item in zip(needed, lookup(needed, ["viet", "viet_standard"])):
+                made[key] = [("main", item["viet"]), ("clear_t", item["viet_standard"])]
+    except VietDictUnavailable as e:  # the words keep the one code they have
+        print("shadowing: no other Vietnamese codes:", e)
+
+    for key, word in zip(keys, words):
+        if word["from"] == "dictionary":
+            labels = _DICT_LABELS.get(word["pos"], ())
+            # The entries for the word's use in this sentence first.
+            found = sorted(entries.get(key, []), key=lambda e: not any(e[0].lower().startswith(l) for l in labels))
+        else:
+            found = [(None, made.get((key, _SPACY_POS.get(word["pos"])), []))]
+        options = {}
+        for label, forms in found:
+            for kind, codes in forms:
+                for code in codes:
+                    options.setdefault(code, {"code": code, "kind": kind, "pos": label})
+        default = word["code"]
+        word["options"] = [] if not default else [
+            options.pop(default, {"code": default, "kind": "main", "pos": None}), *options.values()
+        ]
+    return words
+
+
+def _chosen_viet_codes(value):
+    """The codes the teacher picked for the sentence's words, sent as JSON text
+    [{"index": 1, "word": "it", "code": "ịt"}, ...] (or a list): index is the word's place in
+    _sentence_viet_words. Anything malformed is left out."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else []
+        except ValueError:
+            value = []
+    chosen = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        index, word, code = item.get("index"), item.get("word"), item.get("code")
+        if type(index) is int and isinstance(word, str) and isinstance(code, str) and code.strip():
+            chosen.append({"index": index, "word": word, "code": code.strip()[:255]})
+    return chosen
+
+
+def _with_chosen_codes(words, chosen):
+    """_sentence_viet_words' list with the teacher's picked codes ("from": "teacher"). A pick whose
+    word isn't at that place in the sentence is ignored."""
+    words = [dict(w) for w in words]
+    for pick in chosen or []:
+        i = pick["index"]
+        if 0 <= i < len(words) and words[i]["word"].lower() == pick["word"].lower():
+            words[i].update({"code": pick["code"], "from": "teacher"})
+    return words
+
+
+@api_view(["POST"])
+def shadowing_viet_options(request):
+    """Teacher only. {sentence}: {"words": _viet_options}, the Vietnamese codes to pick from for each
+    word before sending (shadowing_send's viet_codes)."""
+    if not request.user.is_staff:
+        return JsonResponse({"error": "Teachers only."}, status=403)
+    return JsonResponse({"words": _viet_options(_clean_sentence(str(request.data.get("sentence") or "")))})
+
+
 def _sentence_viet(words):
     """The older form of the codes, one per spelling: {word in lower case: code} from
     _sentence_viet_words' list (a word's first code when it appears twice). Still sent for a
@@ -319,6 +421,8 @@ def _options_from(data):
         # ("family, record"), as the teacher ticked them (stress words and linked pairs start
         # ticked). Missing (older clients): the student view shows linked pairs' and stress words'.
         "viet_words": ", ".join(_word_list(data.get("viet_words"))) if "viet_words" in data else None,
+        # The Vietnamese codes the teacher picked instead of the words' usual ones.
+        "viet_codes": _chosen_viet_codes(data.get("viet_codes")),
         # The stress words' IPA (optional, display only): see _stress_words_ipa.
         "stress_words_ipa": _stress_words_ipa(data.get("stress_words_ipa")),
     }
@@ -331,19 +435,20 @@ def _reference_stress_words(data):
     return ", ".join(w for w in _word_list(data.get("reference_stress_words")) if w in stress)
 
 
-def _stress_viet_codes(sentence, stress_words):
+def _stress_viet_codes(sentence, stress_words, chosen=None):
     """The Vietnamese pronunciation code of each stress word, for VoiceAnalyzer's results (display
     only; it makes none itself): Django's, as the students see it under the sentence
     (_sentence_viet_words: the dictionary's saved code, else one made on the fly; a word's first
     place in the sentence decides its part of speech). Codes teachers typed in older questions
-    (their saved stress_words_viet) are ignored.
+    (their saved stress_words_viet) are ignored; the ones picked for this exercise (chosen, its
+    viet_codes option) are used.
     Returns (JSON text {word: code} for stress_words_viet, or "", {word: "dictionary" |
-    "generated"}). A word with no code is left out."""
+    "generated" | "teacher"}). A word with no code is left out."""
     words = _word_list(stress_words)
     if not words:
         return "", {}
     codes, sources = {}, {}
-    for item in _sentence_viet_words(sentence):
+    for item in _with_chosen_codes(_sentence_viet_words(sentence), chosen):
         key = item["word"].lower().strip("'")
         if key in words and key not in codes and item["code"]:
             codes[key], sources[key] = item["code"], item["from"]
@@ -365,7 +470,8 @@ def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes
     no reference (a connected-speech-only exercise; the analyzer accepts that).
     Returns (evaluation, None), or (None, a JsonResponse with the error)."""
     content_type = "audio/wav" if reference_name.endswith(".wav") else "audio/mpeg"
-    viet_codes, viet_sources = _stress_viet_codes(sentence, options.get("stress_words", ""))
+    viet_codes, viet_sources = _stress_viet_codes(
+        sentence, options.get("stress_words", ""), options.get("viet_codes"))
     try:
         res = requests.post(
             EVALUATE_URL,
@@ -494,6 +600,8 @@ def shadowing_send(request):
     stress_words, stress_contrast_ratio, melody_min_similarity, reference_stress_words (the stress
     words checked against the reference voice; the others use the dictionary), stress_source
     (older clients).
+    viet_codes (optional): the Vietnamese codes picked for words of the sentence, instead of their
+    usual ones (_chosen_viet_codes; the choices come from shadowing_viet_options).
     Saves the reference to S3 and the exercise to Redis, then announces it to the students.
     reference_file may be left out for a connected-speech-only exercise (targeted words, no
     stress words): the linking check doesn't use the reference voice. The exercise then has
@@ -546,7 +654,8 @@ def shadowing_send(request):
     # pronunciation code and no linking hints (the arches and helper words). The exercise's
     # options above still hold the targeted words, so the linking is scored as usual.
     speaking = mode == "speaking"
-    viet_words = [] if speaking else _sentence_viet_words(sentence)
+    viet_words = [] if speaking else _with_chosen_codes(
+        _sentence_viet_words(sentence), exercise["options"]["viet_codes"])
     settings.R_CONN.publish("notifications", json.dumps({
         "message_type": "shadowing_prompt",
         "user_name": request.user.username,

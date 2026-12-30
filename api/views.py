@@ -209,9 +209,14 @@ from botocore.config import Config # ⬅️ Import this
 from django.conf import settings
 from english.utils import synthesize_azure_audio, get_s3_audio_url, pos_blob_name, clean_pron, tts_blob_exists
 
-@csrf_exempt
+@api_view(["POST"])
 def create_azure_audio(request):
-    data = json.loads(request.body) if request.content_type == 'application/json' else request.POST
+    """Make a word's audio in the default Azure voice. Teachers, and the student staff who may add
+    dictionary entries."""
+    from english.views import _can_add_dictionary_entry
+    if not _can_add_dictionary_entry(request.user):
+        return JsonResponse({"error": "You do not have permission to create audio."}, status=403)
+    data = request.data
 
     text = data.get('text') or "What is that?"
     slow = data.get('slow', False)

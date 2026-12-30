@@ -68,6 +68,7 @@ urlpatterns = [
     path("shadowing/submit/", shadowing_views.shadowing_submit, name="shadowing-submit"),
     path("shadowing/assess_question/", shadowing_views.shadowing_assess_question, name="shadowing-assess-question"),
     path("shadowing/question_viet/<int:question_id>/", shadowing_views.shadowing_question_viet, name="shadowing-question-viet"),
+    path("shadowing/viet_options/", shadowing_views.shadowing_viet_options, name="shadowing-viet-options"),
     path("shadowing/analyze_reference/", shadowing_views.shadowing_analyze_reference, name="shadowing-analyze-reference"),
     path("shadowing/results/", shadowing_views.shadowing_results, name="shadowing-results"),
     path("shadowing/save_sentence/", shadowing_views.shadowing_save_sentence, name="shadowing-save-sentence"),
