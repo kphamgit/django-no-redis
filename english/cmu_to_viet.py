@@ -13,8 +13,9 @@ The Moby hyphenation list it reads is english/data/mhyph.txt.
 SIMPLIFIED AND DETAILED VERSIONS (taken from VoiceAnalyzer_Claude's copy, 2026-11-25)
 --------------------------------------------------------------------------------------
 Everything uses the SIMPLIFIED version (the default): the dictionary (lookup, stored
-viet_pron_code, backfill), Shadowing practice and VoiceAnalyzer. DETAILED is kept, unused.
-VoiceAnalyzer has a copy of this file (VoiceAnalyzer/cmu_to_viet.py): copy it there after a change.
+viet_pron_code, backfill) and Shadowing practice. DETAILED is kept, unused.
+This is the only copy: VoiceAnalyzer makes no codes, Django sends it the stress words' codes
+(api/shadowing_views.py _stress_viet_codes). Since 2026-12-29.
 
 Two versions of the code (respell_in_vietnamese's `detailed`, or respell_both):
 

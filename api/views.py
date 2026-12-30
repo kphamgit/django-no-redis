@@ -2286,6 +2286,7 @@ def get_pending_assignments(request):
             "quiz_id": a.assignment.quiz.id,
             "category_id": a.assignment.category_id,
             "quiz_name": a.assignment.quiz.name,
+            "quiz_number": a.assignment.quiz.quiz_number,
             "unit_name": a.assignment.quiz.unit.name,
             "assigned_at": a.assigned_at,
         }

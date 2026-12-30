@@ -331,11 +331,68 @@ def _reference_stress_words(data):
     return ", ".join(w for w in _word_list(data.get("reference_stress_words")) if w in stress)
 
 
+def _typed_codes(value):
+    """The teacher's typed codes of the stress words ({"apology": "ơ-pô-lơ-di"}), from
+    _stress_words_ipa's JSON text, or the older "apology: ơ-pô-lơ-di, ..." pairs: {word in lower
+    case: code}, blanks dropped."""
+    value = (value or "").strip()
+    if not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        parsed = dict(part.split(":", 1) for part in value.split(",") if ":" in part)
+    if not isinstance(parsed, dict):
+        return {}
+    out = {}
+    for word, code in parsed.items():
+        w = re.sub(r"[^A-Za-z']", "", str(word)).lower().strip("'")
+        if w and str(code).strip():
+            out[w] = str(code).strip()
+    return out
+
+
+def _stress_viet_codes(sentence, stress_words, typed_value):
+    """The Vietnamese pronunciation code of each stress word, for VoiceAnalyzer's results (display
+    only; it makes none itself): the one the teacher typed, else Django's, as the students see it
+    under the sentence (_sentence_viet_words: the dictionary's saved code, else one made on the
+    fly; a word's first place in the sentence decides its part of speech).
+    Returns (JSON text {word: code} for stress_words_viet, or "", {word: "teacher" | "dictionary"
+    | "generated"}). A word with no code is left out."""
+    words = _word_list(stress_words)
+    if not words:
+        return "", {}
+    typed = _typed_codes(typed_value)
+    codes, sources = {}, {}
+    if any(w not in typed for w in words):
+        for item in _sentence_viet_words(sentence):
+            key = item["word"].lower().strip("'")
+            if key in words and key not in codes and item["code"]:
+                codes[key], sources[key] = item["code"], item["from"]
+    for w in words:
+        if w in typed:
+            codes[w], sources[w] = typed[w], "teacher"
+    return (json.dumps(codes, ensure_ascii=False) if codes else ""), sources
+
+
+def _set_viet_sources(words, sources):
+    """Each stress word's viet_source in an analyzer reply: where Django's code came from
+    (_stress_viet_codes): VoiceAnalyzer only knows it was sent one."""
+    for w in words or []:
+        syllabified = w.get("syllabified")
+        key = re.sub(r"[^A-Za-z']", "", str(w.get("word", ""))).lower().strip("'")
+        if isinstance(syllabified, dict) and syllabified.get("viet") and key in sources:
+            syllabified["viet_source"] = sources[key]
+
+
 def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes):
     """Scores a recording against the reference with VoiceAnalyzer_Claude. reference_bytes None:
     no reference (a connected-speech-only exercise; the analyzer accepts that).
     Returns (evaluation, None), or (None, a JsonResponse with the error)."""
     content_type = "audio/wav" if reference_name.endswith(".wav") else "audio/mpeg"
+    viet_codes, viet_sources = _stress_viet_codes(
+        sentence, options.get("stress_words", ""), options.get("stress_words_viet", "")
+    )
     try:
         res = requests.post(
             EVALUATE_URL,
@@ -351,7 +408,8 @@ def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes
                 "stress_source": options.get("stress_source", "dictionary"),
                 "reference_stress_words": options.get("reference_stress_words", ""),
                 "stress_words_ipa": options.get("stress_words_ipa", ""),
-                "stress_words_viet": options.get("stress_words_viet", ""),
+                # The stress words' codes: VoiceAnalyzer shows them, it doesn't make any.
+                "stress_words_viet": viet_codes,
             },
             files={
                 **({"reference_file": (reference_name, reference_bytes, content_type)}
@@ -378,6 +436,7 @@ def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes
             {"error": detail or f"The voice assessment failed ({res.status_code})."}, status=502
         )
     _add_hyphenation(evaluation)
+    _set_viet_sources(((evaluation or {}).get("word_stress_check") or {}).get("words"), viet_sources)
     return evaluation, None
 
 
@@ -966,16 +1025,20 @@ def shadowing_analyze_reference(request):
         name = audio.s3_key.rsplit("/", 1)[-1] or "reference.mp3"
     else:
         return JsonResponse({"error": "A reference and the sentence are required."}, status=400)
+    stress_words = (request.data.get("stress_words") or "").strip()
+    viet_codes, viet_sources = _stress_viet_codes(
+        sentence, stress_words, _stress_words_ipa(request.data.get("stress_words_viet"))
+    )
     try:
         res = requests.post(
             ANALYZE_REFERENCE_URL,
             data={
                 "spoken_text": sentence,
-                "stress_words": (request.data.get("stress_words") or "").strip(),
+                "stress_words": stress_words,
                 "stress_source": "reference" if request.data.get("stress_source") == "reference" else "dictionary",
                 "reference_stress_words": _reference_stress_words(request.data),
                 "stress_words_ipa": _stress_words_ipa(request.data.get("stress_words_ipa")),
-                "stress_words_viet": _stress_words_ipa(request.data.get("stress_words_viet")),
+                "stress_words_viet": viet_codes,
             },
             files={"reference_file": (name, reference_bytes, "audio/wav" if name.endswith(".wav") else "audio/mpeg")},
             headers={"X-API-Key": EVALUATE_API_KEY} if EVALUATE_API_KEY else {},
@@ -998,6 +1061,7 @@ def shadowing_analyze_reference(request):
         )
     # The syllables as spelled (["a", "pol", "o", "gy"], or None), as in the assessment results.
     _hyphenate_words(analysis.get("words"))
+    _set_viet_sources(analysis.get("words"), viet_sources)
     return JsonResponse(analysis)
 
 
