@@ -51,9 +51,7 @@ VOICE_ANALYZER_TIMEOUT = 120  # seconds
 def _stress_words_ipa(value):
     """The stress words' IPA as the analyzer takes it (display only: each stress word's
     "syllabified" in its reply is made from it): text such as "accept: əkˈsept, apology: əˈpɒlədʒi",
-    or a JSON object {"accept": "əkˈsept"} (sent as JSON text). Blank when not given. The same
-    for stress_words_viet, the Vietnamese pronunciation code with its syllables separated by
-    hyphens ({"apology": "ơ-pô-lơ-di"}), which comes back in "syllabified" too."""
+    or a JSON object {"accept": "əkˈsept"} (sent as JSON text). Blank when not given."""
     if isinstance(value, dict):
         return json.dumps(value, ensure_ascii=False)
     return str(value).strip() if value is not None else ""
@@ -321,10 +319,8 @@ def _options_from(data):
         # ("family, record"), as the teacher ticked them (stress words and linked pairs start
         # ticked). Missing (older clients): the student view shows linked pairs' and stress words'.
         "viet_words": ", ".join(_word_list(data.get("viet_words"))) if "viet_words" in data else None,
-        # The stress words' IPA and Vietnamese pronunciation code (optional, display only): see
-        # _stress_words_ipa.
+        # The stress words' IPA (optional, display only): see _stress_words_ipa.
         "stress_words_ipa": _stress_words_ipa(data.get("stress_words_ipa")),
-        "stress_words_viet": _stress_words_ipa(data.get("stress_words_viet")),
     }
 
 
@@ -335,47 +331,22 @@ def _reference_stress_words(data):
     return ", ".join(w for w in _word_list(data.get("reference_stress_words")) if w in stress)
 
 
-def _typed_codes(value):
-    """The teacher's typed codes of the stress words ({"apology": "ơ-pô-lơ-di"}), from
-    _stress_words_ipa's JSON text, or the older "apology: ơ-pô-lơ-di, ..." pairs: {word in lower
-    case: code}, blanks dropped."""
-    value = (value or "").strip()
-    if not value:
-        return {}
-    try:
-        parsed = json.loads(value)
-    except ValueError:
-        parsed = dict(part.split(":", 1) for part in value.split(",") if ":" in part)
-    if not isinstance(parsed, dict):
-        return {}
-    out = {}
-    for word, code in parsed.items():
-        w = re.sub(r"[^A-Za-z']", "", str(word)).lower().strip("'")
-        if w and str(code).strip():
-            out[w] = str(code).strip()
-    return out
-
-
-def _stress_viet_codes(sentence, stress_words, typed_value):
+def _stress_viet_codes(sentence, stress_words):
     """The Vietnamese pronunciation code of each stress word, for VoiceAnalyzer's results (display
-    only; it makes none itself): the one the teacher typed, else Django's, as the students see it
-    under the sentence (_sentence_viet_words: the dictionary's saved code, else one made on the
-    fly; a word's first place in the sentence decides its part of speech).
-    Returns (JSON text {word: code} for stress_words_viet, or "", {word: "teacher" | "dictionary"
-    | "generated"}). A word with no code is left out."""
+    only; it makes none itself): Django's, as the students see it under the sentence
+    (_sentence_viet_words: the dictionary's saved code, else one made on the fly; a word's first
+    place in the sentence decides its part of speech). Codes teachers typed in older questions
+    (their saved stress_words_viet) are ignored.
+    Returns (JSON text {word: code} for stress_words_viet, or "", {word: "dictionary" |
+    "generated"}). A word with no code is left out."""
     words = _word_list(stress_words)
     if not words:
         return "", {}
-    typed = _typed_codes(typed_value)
     codes, sources = {}, {}
-    if any(w not in typed for w in words):
-        for item in _sentence_viet_words(sentence):
-            key = item["word"].lower().strip("'")
-            if key in words and key not in codes and item["code"]:
-                codes[key], sources[key] = item["code"], item["from"]
-    for w in words:
-        if w in typed:
-            codes[w], sources[w] = typed[w], "teacher"
+    for item in _sentence_viet_words(sentence):
+        key = item["word"].lower().strip("'")
+        if key in words and key not in codes and item["code"]:
+            codes[key], sources[key] = item["code"], item["from"]
     return (json.dumps(codes, ensure_ascii=False) if codes else ""), sources
 
 
@@ -394,9 +365,7 @@ def _evaluate(sentence, options, reference_bytes, reference_name, recorded_bytes
     no reference (a connected-speech-only exercise; the analyzer accepts that).
     Returns (evaluation, None), or (None, a JsonResponse with the error)."""
     content_type = "audio/wav" if reference_name.endswith(".wav") else "audio/mpeg"
-    viet_codes, viet_sources = _stress_viet_codes(
-        sentence, options.get("stress_words", ""), options.get("stress_words_viet", "")
-    )
+    viet_codes, viet_sources = _stress_viet_codes(sentence, options.get("stress_words", ""))
     try:
         res = requests.post(
             EVALUATE_URL,
@@ -1018,7 +987,7 @@ def shadowing_analyze_reference(request):
     recording) for the given stress word(s): the stressed syllable, the dictionary's, and the
     melody. Multipart: reference_file, sentence, stress_words, reference_stress_words (the stress
     words checked against the reference voice; the others use the dictionary), stress_source
-    ("reference" for every word: older clients; default "dictionary"), stress_words_ipa and stress_words_viet (optional, display only). Instead of
+    ("reference" for every word: older clients; default "dictionary"), stress_words_ipa (optional, display only; a sent stress_words_viet is ignored). Instead of
     reference_file, audio_id names an audio of the library (api.models.Audio, e.g. a Shadowing
     question's audio in the teacher app's question form), read from S3. Nothing is saved; returns VoiceAnalyzer_Claude's
     reply (POST /api/analyze-reference)."""
@@ -1047,9 +1016,7 @@ def shadowing_analyze_reference(request):
     else:
         return JsonResponse({"error": "A reference and the sentence are required."}, status=400)
     stress_words = (request.data.get("stress_words") or "").strip()
-    viet_codes, viet_sources = _stress_viet_codes(
-        sentence, stress_words, _stress_words_ipa(request.data.get("stress_words_viet"))
-    )
+    viet_codes, viet_sources = _stress_viet_codes(sentence, stress_words)
     try:
         res = requests.post(
             ANALYZE_REFERENCE_URL,

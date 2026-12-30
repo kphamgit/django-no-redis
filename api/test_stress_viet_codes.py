@@ -1,5 +1,5 @@
 """Django sends VoiceAnalyzer the stress words' Vietnamese pronunciation codes (it makes none
-itself): the teacher's typed code, else Django's own (dictionary first, else made on the fly),
+itself): Django's own (dictionary first, else made on the fly; old typed codes are ignored),
 and marks in the reply where each one came from."""
 
 import json
@@ -29,28 +29,29 @@ class StressVietCodesTests(SimpleTestCase):
         self.addCleanup(p.stop)
 
     def test_only_the_stress_words_with_where_each_came_from(self):
-        text, sources = views._stress_viet_codes(SENTENCE, "record, apology", "")
+        text, sources = views._stress_viet_codes(SENTENCE, "record, apology")
         self.assertEqual(json.loads(text), {"record": "rờ-kố(r)đ", "apology": "ơ-pá-lơ-ji"})
         self.assertEqual(sources, {"record": "dictionary", "apology": "generated"})
 
-    def test_the_teachers_typed_code_wins(self):
-        typed = json.dumps({"Apology": "ơ-pô-lơ-di"}, ensure_ascii=False)
-        text, sources = views._stress_viet_codes(SENTENCE, "record, apology", typed)
-        self.assertEqual(json.loads(text), {"record": "rờ-kố(r)đ", "apology": "ơ-pô-lơ-di"})
-        self.assertEqual(sources, {"record": "dictionary", "apology": "teacher"})
-
-    def test_older_typed_pairs_are_read_too(self):
-        text, sources = views._stress_viet_codes(SENTENCE, "apology", "apology: ơ-pô-lơ-di")
-        self.assertEqual(json.loads(text), {"apology": "ơ-pô-lơ-di"})
-        self.assertEqual(sources, {"apology": "teacher"})
-        self.viet_words.assert_not_called()  # every stress word typed: nothing to look up
+    def test_old_typed_codes_are_ignored(self):
+        # A question saved with a typed code still sends it in its options: Django uses the
+        # dictionary's code instead.
+        res = MagicMock(ok=True, status_code=200)
+        res.json.return_value = {"word_stress_check": {"words": []}}
+        options = {"targeted_words": "", "strict_connected_speech": False, "fall_match_ratio": 0.75,
+                   "rise_match_ratio": 0.5, "stress_words": "apology",
+                   "stress_words_viet": json.dumps({"apology": "ơ-pô-lơ-di"}, ensure_ascii=False)}
+        with patch.object(views.requests, "post", return_value=res) as post, \
+                patch.object(views, "_add_hyphenation"):
+            views._evaluate(SENTENCE, options, None, "ref.mp3", b"wav")
+        self.assertEqual(json.loads(post.call_args.kwargs["data"]["stress_words_viet"]), {"apology": "ơ-pá-lơ-ji"})
 
     def test_no_stress_words_no_codes(self):
-        self.assertEqual(views._stress_viet_codes(SENTENCE, "", ""), ("", {}))
+        self.assertEqual(views._stress_viet_codes(SENTENCE, ""), ("", {}))
         self.viet_words.assert_not_called()
 
     def test_a_word_without_a_code_is_left_out(self):
-        text, sources = views._stress_viet_codes(SENTENCE, "photography", "")
+        text, sources = views._stress_viet_codes(SENTENCE, "photography")
         self.assertEqual((text, sources), ("", {}))
 
     def test_evaluate_sends_the_codes_and_marks_their_source(self):
