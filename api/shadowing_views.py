@@ -130,17 +130,16 @@ def _first_code(saved):
 def _dictionary_codes(words):
     """The saved viet_pron_code (American/flapped form) of each of WORDS (lower case) found in the
     dictionary: {word: [(part-of-speech label in lower case, code), ...]}, the Vietnamese
-    dictionary's entries first, then Longman's. Entries without a code are left out. One query."""
-    from api.models import PartOfSpeech
+    dictionary's entries first, then Longman's. Entries without a code are left out. One
+    VietDictionary request; raises english.vietdict.VietDictUnavailable."""
+    from english.vietdict import VietDictUnavailable, call
 
     if not words:
         return {}
-    rows = (
-        PartOfSpeech.objects
-        .filter(dict_entry__head_word__iregex=r"^(%s)$" % "|".join(re.escape(w) for w in words))
-        .exclude(viet_pron_code__isnull=True).exclude(viet_pron_code="")
-        .values_list("dict_entry__head_word", "dict_entry__source", "name", "viet_pron_code", "id")
-    )
+    status, answer = call("POST", "/v1/saved-codes", {"words": list(words)})
+    if status != 200:
+        raise VietDictUnavailable(f"VietDictionary saved codes: {status} {answer}")
+    rows = answer["rows"]
     found = {}
     for head, source, name, saved, _id in sorted(rows, key=lambda r: (r[1] != VIET_DICT_SOURCE, r[4])):
         code = _first_code(saved)

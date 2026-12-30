@@ -2,7 +2,7 @@
 teacher app's Utils → Manage Audio Library tab).
 
 Each word's MP3 is the one the dictionary plays: "<blob>.mp3" in Azure's "tts-audio" container, where
-<blob> is the word's PartOfSpeech.audio_blob (e.g. "record_1x2y3z"), or the plain word ("record")
+<blob> is the word's part of speech's audio_blob (in VietDictionary) (e.g. "record_1x2y3z"), or the plain word ("record")
 when no part of speech has one. The clips are decoded (miniaudio), their leading and trailing silence
 trimmed, laid end to end with the chosen pause between words, and encoded once as a single MP3
 (lameenc). Neither package needs ffmpeg.
@@ -16,7 +16,6 @@ import re
 import numpy as np
 from django.conf import settings
 
-from api.models import PartOfSpeech
 from .audio import store_audio
 
 SAMPLE_RATE = 16000  # the Azure clips' rate (Audio16Khz128KBitRateMonoMp3)
@@ -59,18 +58,21 @@ def _container():
     ).get_container_client(TTS_CONTAINER)
 
 
-def _blob_candidates(word):
-    """The blob names to try for a word, best first: its parts of speech's audio_blob (the
-    dictionary's clips, in the order the entries were added), then the plain word."""
-    lower = word.lower()
-    blobs = list(
-        PartOfSpeech.objects.filter(dict_entry__head_word__iexact=lower)
-        .exclude(audio_blob="")
-        .order_by("dict_entry_id", "id")
-        .values_list("audio_blob", flat=True)
-    )
-    plain = re.sub(r"\s+", "_", lower)
-    return list(dict.fromkeys([*blobs, plain]))
+def _blob_candidates(words):
+    """{word: the blob names to try for it, best first}: its parts of speech's audio_blob (the
+    dictionary's clips, in the order the entries were added; VietDictionary), then the plain word.
+    One request for all the words. Raises SentenceAudioError when the dictionary can't be reached."""
+    from english.vietdict import VietDictUnavailable, call, UNAVAILABLE
+
+    words = [w.lower() for w in words]
+    try:
+        status, answer = call("POST", "/v1/audio-blobs", {"words": words})
+        if status != 200:
+            raise VietDictUnavailable(f"{status} {answer}")
+    except VietDictUnavailable as e:
+        print("sentence audio:", e)
+        raise SentenceAudioError(UNAVAILABLE)
+    return {w: list(dict.fromkeys([*answer["blobs"].get(w, []), re.sub(r"\s+", "_", w)])) for w in words}
 
 
 def _download(container, blob):
@@ -138,8 +140,9 @@ def build_sentence_mp3(sentence, gap_ms=DEFAULT_GAP_MS):
     # Each different word once (case doesn't matter), then the sentence in order.
     container = _container()
     clips, used, missing = {}, {}, []
-    for word in dict.fromkeys(w.lower() for w in words):
-        for blob in _blob_candidates(word):
+    candidates = _blob_candidates(list(dict.fromkeys(w.lower() for w in words)))
+    for word in candidates:
+        for blob in candidates[word]:
             mp3 = _download(container, blob)
             if mp3 is not None:
                 clips[word] = _trim(_decode(mp3))

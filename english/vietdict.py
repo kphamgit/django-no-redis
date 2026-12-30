@@ -12,6 +12,12 @@ Settings (env vars):
 lookup() asks for many words at once (one request per 1,000): use it in loops. The fields
 (include) are the service's: cmu, syllabify, hyphenation, corrected_hyphenation,
 corrected_hyphenation_for_pos, viet, viet_standard, arpabet_steps, trace, ipa.
+
+Since stage 2 (2026-12-30) the dictionary itself (entries, parts of speech, senses, idioms,
+examples) is in VietDictionary too. Django checks the user and passes the apps' requests on with
+call(), which returns the service's status and body as they are (they're what Django answered
+before the move); unavailable() is the answer when it can't be reached. Cards, reviews and making
+audio stay here.
 """
 import os
 
@@ -25,19 +31,50 @@ class VietDictUnavailable(Exception):
     """VietDictionary couldn't be reached, or refused or failed the request."""
 
 
-def lookup(items, include):
-    """[(word, part of speech or None), ...] -> [{"word", "pos", <each field of include>}, ...],
-    in the same order. Raises VietDictUnavailable."""
+UNAVAILABLE = "The dictionary service (VietDictionary) is unavailable. Try again in a moment."
+
+
+def _base():
     url = os.environ.get("VIETDICT_URL", "").rstrip("/")
     if not url:
         raise VietDictUnavailable("VIETDICT_URL isn't set.")
-    key = os.environ.get("VIETDICT_API_KEY", "")
+    return url, {"X-API-Key": os.environ.get("VIETDICT_API_KEY", "")}
+
+
+def call(method, path, body=None, query=None, timeout=TIMEOUT):
+    """(status, JSON body) of a dictionary request, e.g. call("GET", "/v1/entries", query={...}).
+    Any answer the service gives is returned, errors included. Raises VietDictUnavailable when it
+    can't be reached, refuses the key, or answers with something that isn't JSON (e.g. Heroku's
+    error page)."""
+    url, headers = _base()
+    try:
+        res = requests.request(method, url + path, json=body, params=query, headers=headers, timeout=timeout)
+        data = res.json()
+    except (requests.RequestException, ValueError) as e:
+        raise VietDictUnavailable(f"VietDictionary failed: {e}") from e
+    if res.status_code == 401:
+        raise VietDictUnavailable("VietDictionary refused the key (VIETDICT_API_KEY).")
+    return res.status_code, data
+
+
+def unavailable(error):
+    """The answer for the apps when VietDictionary can't be reached: 503 {"error": UNAVAILABLE}."""
+    from django.http import JsonResponse
+
+    print("VietDictionary:", error)
+    return JsonResponse({"error": UNAVAILABLE}, status=503)
+
+
+def lookup(items, include):
+    """[(word, part of speech or None), ...] -> [{"word", "pos", <each field of include>}, ...],
+    in the same order. Raises VietDictUnavailable."""
+    url, headers = _base()
     items = list(items)
     out = []
     for i in range(0, len(items), BATCH):
         body = {"words": [{"word": w, "pos": p} for w, p in items[i:i + BATCH]], "include": list(include)}
         try:
-            res = requests.post(f"{url}/v1/words", json=body, headers={"X-API-Key": key}, timeout=TIMEOUT)
+            res = requests.post(f"{url}/v1/words", json=body, headers=headers, timeout=TIMEOUT)
             res.raise_for_status()
             words = res.json()["words"]
         except (requests.RequestException, ValueError, KeyError, TypeError) as e:

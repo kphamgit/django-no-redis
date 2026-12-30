@@ -208,7 +208,6 @@ from botocore.config import Config # ⬅️ Import this
 
 from django.conf import settings
 from english.utils import synthesize_azure_audio, get_s3_audio_url, pos_blob_name, clean_pron, tts_blob_exists
-from api.models import PartOfSpeech
 
 @csrf_exempt
 def create_azure_audio(request):
@@ -247,9 +246,18 @@ def create_azure_audio(request):
             slow_url = synthesize_azure_audio(text, blob_name, slow=True, phoneme=phoneme)
             if slow_url:
                 slow_blob_name = f"slow_{blob_name}"
-        # Remember the exact (normal) blob name on the POS so both apps can find it without hashing.
+        # Remember the exact (normal) blob name on the POS so both apps can find it without hashing
+        # (in VietDictionary). If it can't be told, say so: making it again reuses the files.
         if pos_id:
-            PartOfSpeech.objects.filter(id=pos_id).update(audio_blob=blob_name)
+            from english.vietdict import VietDictUnavailable, call
+            try:
+                status, answer = call("POST", f"/v1/parts-of-speech/{pos_id}/audio-blob", {"audio_blob": blob_name})
+            except VietDictUnavailable as e:
+                print("create_azure_audio: audio_blob not recorded:", e)
+                status, answer = 503, None
+            if status != 200:
+                return JsonResponse({'error': 'The audio was made, but the dictionary service (VietDictionary) '
+                                              'could not record it. Try again in a moment.'}, status=503)
         return JsonResponse({'audio_url': url, 'blob_name': blob_name, 'slow_blob_name': slow_blob_name, 'existed': existed})
     return JsonResponse({'error': 'Audio synthesis failed'}, status=500)
 
@@ -2739,19 +2747,23 @@ def add_sense_card_to_review(request, sense_id):
     definition); its first multiple-choice review is due at the start of tomorrow.
     If no card exists yet for the sense (e.g. a word the student just created), create it
     from the sense first so students can review new words."""
-    from .models import Sense
+    from english.vietdict import VietDictUnavailable, call, unavailable
     card = Card.objects.filter(sense_id=sense_id).first()
     if card is None:
-        # No card for this sense yet — build one from the sense's own data.
+        # No card for this sense yet — build one from the sense's own data (VietDictionary).
         try:
-            sense = Sense.objects.select_related('pos__dict_entry').get(id=sense_id)
-        except Sense.DoesNotExist:
+            status, sense = call("GET", f"/v1/senses/{sense_id}/card")
+        except VietDictUnavailable as e:
+            return unavailable(e)
+        if status == 404:
             return Response({"error": "Sense not found."}, status=404)
+        if status != 200:
+            return Response(sense, status=status)
         card = Card.objects.create(
-            sense=sense,
-            text=sense.pos.dict_entry.head_word,
-            definition=sense.definition or "",
-            part_of_speech=sense.pos.name or "",
+            sense_id=sense["sense_id"],
+            text=sense["head_word"],
+            definition=sense["definition"],
+            part_of_speech=sense["part_of_speech"],
         )
     _review, created = CardReview.objects.get_or_create(
         user=request.user,

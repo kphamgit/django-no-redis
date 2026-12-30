@@ -9,9 +9,9 @@ the word, not a database id, so they mean the same thing in the dev and producti
 share this container), survive an entry being deleted and added again, and can be made for any word
 of a sentence, dictionary entry or not.
 
-DictEntry.audio_voices lists the voice folders an entry's word has both files in, so the apps only
+The dictionary's audio_voices (in VietDictionary) lists the voice folders an entry's word has both files in, so the apps only
 show a Play button for audio that exists. Entries from both dictionaries with the same head word share
-the files. The older Azure-voice clips at the container root (PartOfSpeech.audio_blob) stay as the
+the files. The older Azure-voice clips at the container root (the parts of speech's audio_blob) stay as the
 fallback until every word has audio here.
 
 Later: "<word>~<label>.mp3" for a part of speech pronounced differently (heteronyms such as record,
@@ -131,9 +131,9 @@ def create_word_audio(word, voice_name=DEFAULT_VOICE, variant=None, spoken_text=
         created.append(path)
 
     folder = voice_folder(name)
-    if not variant:
-        mark_voice(word, folder)
+    audio_voices = mark_voice(word, folder) if not variant else []
     return {
+        "audio_voices": audio_voices,
         "voice": folder,
         "normal": paths["normal"][0],
         "slow": paths["slow"][0],
@@ -158,11 +158,17 @@ def existing_words(words, voice_name=DEFAULT_VOICE):
 
 
 def mark_voice(word, folder):
-    """Add the voice folder to audio_voices on every entry whose head word has this key."""
-    from api.models import DictEntry
+    """Lists the voice folder in audio_voices on every entry whose head word has this key
+    (VietDictionary). Returns the word's first entry's list ([] without an entry), or None when
+    the dictionary can't be told (the files are made: making them again only records them)."""
+    from english.vietdict import VietDictUnavailable, call
 
-    key = word_key(word)
-    for entry in DictEntry.objects.filter(head_word__iexact=(word or "").strip()):
-        if word_key(entry.head_word) == key and folder not in (entry.audio_voices or []):
-            entry.audio_voices = [*(entry.audio_voices or []), folder]
-            entry.save(update_fields=["audio_voices"])
+    try:
+        status, answer = call("POST", "/v1/entries/audio-voice", {"word": word, "voice_folder": folder})
+    except VietDictUnavailable as e:
+        print(f"word audio: {word!r} in {folder} not recorded:", e)
+        return None
+    if status != 200:
+        print(f"word audio: {word!r} in {folder} not recorded: {status} {answer}")
+        return None
+    return answer["audio_voices"]

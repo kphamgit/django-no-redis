@@ -1,11 +1,11 @@
 # Create your views here.
 from django.shortcuts import render
-from api.models import Question, Quiz, Unit, Level, Category, QuizAttempt, QuestionAttempt, VideoSegment, DictEntry, Sense, PartOfSpeech, Assignment, AssignmentStudent, Example, Card
+from api.models import Question, Quiz, Unit, Level, Category, QuizAttempt, QuestionAttempt, VideoSegment, Assignment, AssignmentStudent, Card
 from .serializers import CategorySerializer, UnitSerializer, QuizSerializer, QuestionSerializer, CardSerializer, \
-    LevelSerializer, VideoSegmentSerializer, VideoSegmentIdSerializer, DictEntrySerializer
+    LevelSerializer, VideoSegmentSerializer, VideoSegmentIdSerializer
 from api.serializers import QuizAttemptSerializer, QuestionAttemptSerializer, CategoryWithUnitsSerializer, \
     LevelWithCategoriesSerializer, UnitWithQuizzesSerializer
-from .serializers import UserSerializer, SenseSerializer, ExampleSerializer
+from .serializers import UserSerializer
 from django.contrib.auth.models import User
 from django.db import transaction
 from django.db.models import F, Max
@@ -13,8 +13,8 @@ from rest_framework import generics
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny, IsAdminUser
 
-from .utils import read_star_dict, scrape_longman_url, synthesize_azure_audio, get_s3_audio_url
-from .vietdict import VietDictUnavailable, lookup, lookup_one
+from .utils import synthesize_azure_audio, get_s3_audio_url
+from .vietdict import TIMEOUT, VietDictUnavailable, call, unavailable
 
 
 import boto3
@@ -47,22 +47,11 @@ class CategoryCreateView(generics.CreateAPIView):
         else:
             print(serializer.errors)
 
-class ExampleCreateView(generics.CreateAPIView):
-    """
-    sense_id: senseId, sentence 
-    
-    """
-    serializer_class = ExampleSerializer
-    permission_classes = [IsAuthenticated]
-    queryset = Example.objects.all()  # Add this line
-    def perform_create(self, serializer):
-        if serializer.is_valid():
-            serializer.save(
-                sense_id=self.request.data.get('sense_id'),
-                sentence=self.request.data.get('sentence')
-            )
-        else:
-            print(serializer.errors)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def create_example(request):
+    """{sense_id, sentence}: adds an example to a sense (VietDictionary)."""
+    return _pass("POST", "/v1/examples", _body(request))
 
 
 class LevelListView(generics.ListAPIView):
@@ -347,7 +336,7 @@ class CardCreateView(generics.ListCreateAPIView):
             card, created = Card.objects.get_or_create(
                 text=text,
                 definition=definition,
-                sense__isnull=True,
+                sense_id__isnull=True,
                 defaults=defaults,
             )
         return Response(CardSerializer(card).data, status=201 if created else 200)
@@ -1350,68 +1339,29 @@ def batch_delete_files(request):
         # Handle any exceptions and return an error response
         return JsonResponse({'error': str(e)}, status=500)
 
-def populate_entry(word):
-    # make a list of
-    # call hyphenation with the word "dictionary" for testing
-    
-    vdict_entries = read_star_dict(word)
-    # iterate throught the part of speech keys for the word
+def _body(request):
+    """The request's data as a plain dict (JSON, or a form's fields)."""
+    data = request.data
+    return data.dict() if hasattr(data, "dict") else dict(data or {})
 
-    # Word not present in the Viet dictionary -> return no parts of speech (caller reports it).
-    if not vdict_entries or word not in vdict_entries:
-        return []
 
-    part_of_speech_list = []
-    for part_of_speech in vdict_entries[word].keys():
-        part_of_speech_dict = {}
-        part_of_speech_dict["name"] = part_of_speech
-        senses_list = []
-        for i, sense in enumerate(vdict_entries[word][part_of_speech]["senses"], start=1):
-            sense_dict = {}
-            sense_dict['definition'] = sense.get('def', '')
-            sense_dict['sense_number'] = i
-            
-            examples = sense.get("examples", [])
-            examples_list = []
-            if examples:
-                for example in examples:
-                    example_dict = {}
-                    example_dict["sentence"] = example
-                    examples_list.append(example_dict)
-            
-            if examples_list:
-                sense_dict['examples'] = examples_list
-                    
-            senses_list.append(sense_dict)
-                    
-        part_of_speech_dict['senses'] = senses_list
-        
-        # idioms
-        idioms_list = []
-        for i, idiom in enumerate(vdict_entries[word][part_of_speech]["idioms"], start=1):
-            idiom_dict = {}
-            idiom_dict['phrase'] = idiom.get('phrase', '')
-            idiom_dict['translation'] = idiom.get('translation', '')
-            
-            idioms_list.append(idiom_dict)
-                    
-        part_of_speech_dict['idioms'] = idioms_list
-        
-        part_of_speech_list.append(part_of_speech_dict)
+def _pass(method, path, body=None, query=None, timeout=TIMEOUT):
+    """Passes a dictionary request on to VietDictionary (english/vietdict.py) and answers with its
+    status and body as they are: since stage 2 (2026-12-30) the dictionary is there, and its
+    answers are what this app's own views answered before. 503 when it can't be reached."""
+    try:
+        status, data = call(method, path, body, query, timeout)
+    except VietDictUnavailable as e:
+        return unavailable(e)
+    return JsonResponse(data, status=status, safe=False)
 
-    return part_of_speech_list
-    
+
 @api_view(["POST"])
 @permission_classes([IsAdminUser])
 def delete_dictionary_entry(request):
-    try:
-        word = request.data.get('word')
-        source = request.data.get('source')
-        DictEntry.objects.filter(head_word=word, source=source).delete()
-        return Response({'status': f'Dictionary entry for word "{word}" deleted successfully.'})
-    except Exception as e:
-        return Response({'error': str(e)}, status=500)
-    
+    return _pass("POST", "/v1/entries/delete", {"word": request.data.get('word'), "source": request.data.get('source')})
+
+
 def make_word_audio(word, language="en"):
     """Audio for a word students click in a question: the ElevenLabs default voice (Matilda) for
     English (english/word_audio.py), the Azure French voice ("fr_<word>.mp3") for French. A failure
@@ -1437,188 +1387,63 @@ def _can_add_dictionary_entry(user):
     return bool(getattr(profile, 'student_staff', False))
 
 
+def _word_of(request):
+    if request.content_type == 'application/json':
+        return json.loads(request.body).get('word')
+    return request.POST.get('word')
+
+
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
 def populate_viet_dictionary(request):
+    """Adds the word from the Hồ Ngọc Đức dictionary (VietDictionary; a dummy entry when it isn't
+    there). Teachers and student staff only."""
     if not _can_add_dictionary_entry(request.user):
         return JsonResponse({'error': 'You do not have permission to add dictionary entries.'}, status=403)
     try:
-        # Check if the request body is JSON
-        # get word from request body
-        if request.content_type == 'application/json':
-            data = json.loads(request.body)
-            word = data.get('word')
-        else:
-            # Handle form-data or x-www-form-urlencoded
-            word = request.POST.get('word')
-
-        # From VietDictionary (english/vietdict.py), asked first so nothing is added when it can't
-        # be reached (the entry's Vietnamese codes and hyphenation come from it too).
-        # The code: the same as the serializer stores in viet_pron_code.
-        # Debug aid: the raw ARPAbet phonemes (POS-independent, from cmudict).
-        # The per-POS modified phonemes are added to each part of speech below.
-        try:
-            _word_info = lookup_one(word, None, ["viet", "syllabify"])
-        except VietDictUnavailable as e:
-            print("populate_viet_dictionary:", e)
-            return JsonResponse({'error': 'The pronunciation service (VietDictionary) is unavailable. Try again in a moment.'}, status=503)
-        _viet = _word_info["viet"]
-        _arpabet_original = _word_info["syllabify"]["phonemes"]
-
-        # Don't re-add a word that's already in this dictionary.
-        if DictEntry.objects.filter(head_word=word, source="ho-ngoc-duc-stardict").exists():
-            return JsonResponse({'error': 'exists', 'word': word}, status=409)
-
-        part_of_speech_list = populate_entry(word)
-
-        # Word not in the Vietnamese StarDict -> create a dummy entry (one empty
-        # noun sense) so the teacher can fill in the definition themselves,
-        # rather than failing. The viet_pron_code still auto-fills from cmudict.
-        if not part_of_speech_list:
-            part_of_speech_list = [{
-                "name": "noun",
-                "senses": [{"sense_number": 1, "definition": ""}],
-                "idioms": [],
-            }]
-
-        for_serialization = {}
-        for_serialization['head_word'] = word
-        for_serialization['source'] = "ho-ngoc-duc-stardict"
-        for_serialization['part_of_speeches'] = part_of_speech_list
-        
-        serializer = DictEntrySerializer(data=for_serialization)
-        
-        if serializer.is_valid():
-            saved_entry = serializer.save()
-        else:
-            # return error response if serializer is not valid
-            return JsonResponse({'error': 'Failed to serialize dictionary entry.', 'details': serializer.errors}, status=400)
-
-        client_data = DictEntrySerializer(saved_entry).data
-
-        # Debug aid: attach the POS-specific modified ARPAbet to each part of
-        # speech, so the teacher sees exactly what produced its viet_pron_code
-        # (e.g. the 2-syllable verb rule turning IH2..AO1 into IH9..AO0).
-        # (One VietDictionary request for all of them; left out if it fails now.)
-        _poses = client_data.get('part_of_speeches', [])
-        try:
-            _steps = lookup([(word, _pos.get('name')) for _pos in _poses], ["arpabet_steps", "trace"])
-        except VietDictUnavailable as e:
-            print("populate_viet_dictionary: no pipeline:", e)
-            _steps = []
-        for _pos, _info in zip(_poses, _steps):
-            _pos['arpabet_after_vowels'] = _info["arpabet_steps"]["after_vowels"]
-            _pos['arpabet_modified'] = _info["arpabet_steps"]["modified"]
-            _pos['pipeline'] = _info["trace"]
-
-        return JsonResponse({
-            'status': 'Vietnamese dictionary populated successfully.',
-            'entry': client_data,
-            'vietnamese': _viet,
-            'arpabet_original': _arpabet_original,
-        })
-       
+        word = _word_of(request)
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=500)
+    return _pass("POST", "/v1/entries/stardict", {"word": word}, timeout=60)
+
+
+def _add_cards(entries, user_name):
+    """Adds each sense's card_id (the global Card made from it, or None) and in_review (the
+    student user_name already has that card in review), from this app's own tables. The
+    student's "+ Review" button and the teacher's "Card Available" state use them."""
+    senses = [s for e in entries for p in e.get('part_of_speeches', []) for s in p.get('senses', [])]
+    card_by_sense = {c.sense_id: c.id for c in Card.objects.filter(sense_id__in=[s['id'] for s in senses])}
+    in_review_card_ids = set()
+    if user_name and card_by_sense:
+        from api.models import CardReview
+        in_review_card_ids = set(
+            CardReview.objects.filter(user__username=user_name, card_id__in=card_by_sense.values())
+            .values_list('card_id', flat=True))
+    for sense in senses:
+        sense['card_id'] = card_by_sense.get(sense['id'])
+        sense['in_review'] = sense['card_id'] in in_review_card_ids
+
 
 @csrf_exempt
 def read_dictionary(request):
+    """{word, source, user_name?}: the word's entries from that source (VietDictionary, with the
+    pronunciation pipeline for the teacher), each sense with its card (_add_cards)."""
     try:
-        # Check if the request body is JSON
-        # get word from request body
         if request.content_type == 'application/json':
             data = json.loads(request.body)
-            word = data.get('word')
-            source = data.get('source', None)
-            user_name = data.get('user_name')  # student: used to hide "+ Review" for cards already in review
         else:
-            # Handle form-data or x-www-form-urlencoded
-            word = request.POST.get('word')
-            source = request.POST.get('source', None)
-            user_name = request.POST.get('user_name')
-        
-        if (source):
-            # Exact (case-insensitive) match — icontains would wrongly return "national" for "nation".
-            query = DictEntry.objects.filter(head_word__iexact=word, source=source)
-            serializer = DictEntrySerializer(query, many=True)
-
-            # print pretty printed serializer data
-            if not serializer.data:
-                return JsonResponse({'error': f'No dictionary entry found for word "{word}" with source "{source}".'}, status=404)
-
-            data = serializer.data
-            # Annotate each sense with the id of the global Card created from it (matched by
-            # sense id), or null. The student's "+ Review" button and the teacher's
-            # "Card Available" state only appear on senses that already have a card.
-            sense_ids = [
-                sense['id']
-                for entry in data
-                for pos in entry.get('part_of_speeches', [])
-                for sense in pos.get('senses', [])
-            ]
-            card_by_sense = {
-                c.sense_id: c.id
-                for c in Card.objects.filter(sense_id__in=sense_ids)
-            }
-            # Which of those cards the student already has in their review queue (so the client
-            # can hide "+ Review" for them). Requires user_name since this is a plain (non-DRF) view.
-            in_review_card_ids = set()
-            if user_name and card_by_sense:
-                from api.models import CardReview
-                in_review_card_ids = set(
-                    CardReview.objects
-                    .filter(user__username=user_name, card_id__in=card_by_sense.values())
-                    .values_list('card_id', flat=True)
-                )
-            # The pronunciation pipeline (debug aids for the teacher), all from one VietDictionary
-            # request: each entry's word, then each of its parts of speech. When it can't be
-            # reached they're left out (and the stored hyphenation stays), so the lookup still works
-            # (the student's dictionary uses it too).
-            _items = []
-            for entry in data:
-                _head = entry.get('head_word', '')
-                _items.append((_head, None))
-                _items += [(_head, pos.get('name')) for pos in entry.get('part_of_speeches', [])]
-            try:
-                _infos = iter(lookup(_items, ["syllabify", "hyphenation", "arpabet_steps",
-                                              "corrected_hyphenation_for_pos", "trace"]))
-            except VietDictUnavailable as e:
-                print("read_dictionary: no pronunciation pipeline:", e)
-                _infos = None
-            for entry in data:
-                _info = next(_infos) if _infos else None
-                if _info:
-                    # Debug aid: raw ARPAbet (POS-independent) + per-POS modified
-                    # ARPAbet, so the teacher can inspect the pronunciation pipeline.
-                    entry['arpabet_original'] = _info['syllabify']['phonemes']
-                    # Entry level: pyphen's original hyphenation (POS-independent).
-                    entry['hyphenated'] = _info['hyphenation']
-                for pos in entry.get('part_of_speeches', []):
-                    _info = next(_infos) if _infos else None
-                    if _info:
-                        # Pipeline steps, exposed for the teacher: cmudict (arpabet_original)
-                        # -> after vowel rules (arpabet_after_vowels) -> after stress rules
-                        # (arpabet_modified) -> Vietnamese (viet_pron_code).
-                        pos['arpabet_after_vowels'] = _info['arpabet_steps']['after_vowels']
-                        pos['arpabet_modified'] = _info['arpabet_steps']['modified']
-                        # Corrected (Moby) hyphenation chosen for THIS part of speech:
-                        # noun/verb homographs get the stress-matched variant, e.g.
-                        # present -> "pres-ent" (noun) vs "pre-sent" (verb).
-                        pos['hyphenated_corrected'] = _info['corrected_hyphenation_for_pos']
-                        # Full step-by-step pipeline (cmudict -> vowels -> stress ->
-                        # per-syllable render -> post-processing -> viet_pron_code) for
-                        # the teacher's "pipeline" modal.
-                        pos['pipeline'] = _info['trace']
-                    for sense in pos.get('senses', []):
-                        card_id = card_by_sense.get(sense['id'])
-                        sense['card_id'] = card_id
-                        sense['in_review'] = card_id in in_review_card_ids
-
-            return JsonResponse(data, safe=False)
-        else:   # return error asking to specify source if source is not provided
+            data = request.POST
+        word, source, user_name = data.get('word'), data.get('source', None), data.get('user_name')
+        if not source:
             return JsonResponse({'error': 'Source dictionary is required when searching for a dictionary entry.'}, status=400)
-
-
+        try:
+            status, entries = call("GET", "/v1/entries", query={"word": word, "source": source})
+        except VietDictUnavailable as e:
+            return unavailable(e)
+        if status != 200:
+            return JsonResponse(entries, status=status, safe=False)
+        _add_cards(entries, user_name)
+        return JsonResponse(entries, safe=False)
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=500)
 
@@ -1628,18 +1453,8 @@ VIET_DICT_SOURCE = "ho-ngoc-duc-stardict"
 
 @csrf_exempt
 def list_viet_dictionary_words(request):
-    """Return just the head word (keyword) of every entry in the Vietnamese
-    (Ho Ngoc Duc) dictionary, alphabetically. Response: {"count", "words"}."""
-    try:
-        words = list(
-            DictEntry.objects
-            .filter(source=VIET_DICT_SOURCE)
-            .order_by("head_word")
-            .values_list("head_word", flat=True)
-        )
-        return JsonResponse({"count": len(words), "words": words})
-    except Exception as e:
-        return JsonResponse({'error': str(e)}, status=500)
+    """Every head word of the Hồ Ngọc Đức dictionary, A to Z: {"count", "words"}."""
+    return _pass("GET", "/v1/entries/words", query={"source": VIET_DICT_SOURCE})
 
 
 @csrf_exempt
@@ -1688,275 +1503,39 @@ def tokenize_text(request):
     
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
-def  populate_longman_dictionary(request):
+def populate_longman_dictionary(request):
+    """Adds the word from Longman's website (VietDictionary). Teachers and student staff only."""
     if not _can_add_dictionary_entry(request.user):
         return JsonResponse({'error': 'You do not have permission to add dictionary entries.'}, status=403)
     try:
-        # Check if the request body is JSON
-        # get word from request body
-        if request.content_type == 'application/json':
-            data = json.loads(request.body)
-            word = data.get('word')
-        else:
-            # Handle form-data or x-www-form-urlencoded
-            word = request.POST.get('word')
-
-        # Don't re-add a word that's already in this dictionary.
-        if DictEntry.objects.filter(head_word=word, source="longman").exists():
-            return JsonResponse({'error': 'exists', 'word': word}, status=409)
-
-        target_url = "https://www.ldoceonline.com/dictionary/" + word # Change this to your dictionary URL
-        soup = scrape_longman_url(target_url)
-
-        # The page couldn't be fetched/parsed (bad word, network issue, etc.).
-        if soup is None:
-            return JsonResponse(
-                {'error': f'Could not look up "{word}" in the Longman dictionary. Please check the spelling.'},
-                status=404,
-            )
-
-        dict_entry = soup.find_all('span', class_ = lambda x: x and 'dictentry' in x)
-        for_serialization = {}
-        for_serialization['head_word'] = word
-        for_serialization['source'] = "longman"
-        part_of_speeches_list = []
-        # go through each dict entry and print the html of the div with class "POS"
-        # create a python dictionary to store the head word, part of speech for serialization later
-        for entry in dict_entry:
-            ldoce_section = entry.find('span', class_ = lambda x: x and 'ldoceEntry Entry' in x)
-           
-            if ldoce_section:
-                part_of_speech = ldoce_section.find('span', class_ = lambda x: x and 'POS' in x)
-                if part_of_speech:
-                    part_of_speech_dict = {}
-                    part_of_speech_dict['name'] = part_of_speech.get_text(strip=True)
-                    # name | pron_code | amevar_pron | frequency | grammar | dict_entry_id 
-                pron_code = ldoce_section.find('span', class_ = lambda x: x and 'PRON' in x)
-                if pron_code:
-                    part_of_speech_dict['pron_code'] = pron_code.get_text(strip=True)
-                    
-                american_pron_code = ldoce_section.find('span', class_ = lambda x: x and 'AMEVARPRON' in x)
-                if american_pron_code:
-                    part_of_speech_dict['amevar_pron'] = american_pron_code.get_text(strip=True)
-                   
-                grammar = ldoce_section.find('span', class_ = lambda x: x and 'GRAM' in x)
-                if grammar:
-                    # get the text of grammar and remove all extra spaces and newlines,
-                    # also remove the surrounding square brackets if they exist
-                    part_of_speech_dict['grammar'] = grammar.get_text(strip=True).replace('\n', ' ').replace('[', '').replace(']', '').strip()
-                    
-                frequency = ldoce_section.find('span', class_ = lambda x: x and 'FREQ' in x)
-                if frequency:
-                    part_of_speech_dict['frequency'] = frequency.get_text(strip=True)
-                     
-                senses = ldoce_section.find_all('span', class_ = lambda x: x and 'Sense' in x)
-                senses_list = []
-                for sense in senses:
-                    sense_dict = {}
-                    
-                    sense_number = sense.find('span', class_ = lambda x: x and 'sensenum span' in x)
-                    if sense_number:
-                        sense_dict['sense_number'] = sense_number.get_text(strip=True)
-                    
-                    definition = sense.find('span', class_ = lambda x: x and 'DEF' in x)
-                    if definition:
-                        sense_dict['definition'] = definition.get_text(strip=False)
-                    
-                    related_words = sense.find_all('span', class_ = lambda x: x and 'RELATEDWD' in x)
-                    if related_words:
-                        related_words_str = ''
-                        for related_word in related_words:
-                            # strip non printable characters from related_word text and 
-                            text = related_word.get_text(strip=True)
-                            text = text.replace('\u2192', '').replace(',','') 
-                            # remove right arrow character and any commas from the text
-                            # if the text is not empty after stripping, add it to the related_words string, separated by a comma
-                            if (text):
-                                if related_words_str:
-                                    related_words_str += '/' + text
-                                else:
-                                    related_words_str = text
-                                    
-                            #related_words.append(text)
-                            #related_words_list.append(related_word.get_text(strip=True))
-                        sense_dict['related_words'] = related_words_str
-                        
-                    #examples = sense.find_all('span', class_ = lambda x: x and 'EXAMPLE' in x)
-                    examples = sense.find_all('span', class_=lambda x: x and 'EXAMPLE' in x, recursive=False)
-                    examples_list = []
-                    examples_length = 0
-                    if examples:
-                        #for example in examples:
-                        for i, example in enumerate(examples, start=1):
-                            example_dict = {}
-                            example_dict['example_number'] = i
-                            example_dict['sentence'] = example.get_text()
-                            example_dict['translation'] = None
-                            example_dict['grammar_point'] = None
-                            examples_list.append(example_dict)
-                            # 
-                        sense_dict['examples'] = examples_list
-                        examples_length = len(examples_list)
-                        
-                    #find Gramar Example
-                    
-                    gram_examples = sense.find_all('span', class_ = lambda x: x and 'GramExa' in x)
-                    if gram_examples:
-                        for i, gram_example in enumerate(gram_examples, start=examples_length + 1):
-                            example_dict = {}
-                            # get the first span as child of gram_example which contains the form of the grammar point, e.g., "be rewarded (with something)"
-                            grammar_point_span = gram_example.find('span')
-                            if grammar_point_span:
-                                example_dict['grammar_point'] = grammar_point_span.get_text(strip=True)
-                        
-                            # get the EXAMPLE itself
-                            example_span = gram_example.find('span', class_ = lambda x: x and 'EXAMPLE' in x)
-                            if example_span:
-                                example_dict['sentence'] = example_span.get_text(strip=True)
-                                example_dict['example_number'] = i
-                                example_dict['translation'] = None
-                            
-                            examples_list.append(example_dict)
-                    
-                            
-                            
-                    sense_dict['examples'] = examples_list
-                    
-                    cross_reference = sense.find('span', class_ = lambda x: x and 'Crossref' in x)
-                    if cross_reference:
-                        # look for the link inside the cross reference span and get the text of the link
-                        cross_reference_link = cross_reference.find('a')
-                        if cross_reference_link:
-                            # look for span with class "REFHWD" inside the link and get the text of that span as the head word of the cross reference
-                            cross_ref_head_word_title = cross_reference_link.find('span', class_ = lambda x: x and 'REFHWD' in x)
-                            # be rewarded (with something)
-                            # 
-                            # get the href attribute of the link and extract the xref head word from the URL
-                            cross_ref_url = cross_reference_link['href']
-                            cross_ref_head_word = cross_ref_url.split('/')[-1] # be-rewarded-with-something
-                            # join the title and the head word with a forward slash 
-                            cross_reference_text = f"{cross_ref_head_word_title.get_text(strip=True)}/{cross_ref_head_word}"
-                            sense_dict['cross_reference'] = cross_reference_text
-                    
-                    # add sense_dict to senses_list
-                    senses_list.append(sense_dict)
-                    # [{'definition': 'something that you get because you have done something good orhelpfulor have worked hard', 'related_words': 'prize/benefit'}, {'definition': 'money that is offered to people for helping the police tosolveacrimeorcatchacriminal'}]
-                    
-                # add sesnses_list to for_serialization
-                part_of_speech_dict['senses'] = senses_list
-            
-                part_of_speeches_list.append(part_of_speech_dict)
-                                   
-        # No parts of speech scraped -> the word isn't a valid Longman entry (e.g. a misspelling
-        # that lands on a "did you mean" page). Report it clearly instead of failing later.
-        if not part_of_speeches_list:
-            return JsonResponse(
-                {'error': f'"{word}" was not found in the Longman dictionary. Please check the spelling.'},
-                status=404,
-            )
-
-        for_serialization['part_of_speeches'] = part_of_speeches_list
-        serializer = DictEntrySerializer(data=for_serialization)
-        # for_serialization['part_of_speeches'] = part_of_speech.get_text(strip=True)
-         
-        
-        if serializer.is_valid():
-            # save to database
-                serializer.save()
-        else:
-            print("Serializer errors:", serializer.errors)
-        
-                        
-        return JsonResponse({'status': 'OK'})
-
+        word = _word_of(request)
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=500)
+    return _pass("POST", "/v1/entries/longman", {"word": word}, timeout=90)
 
 
-class SenseUpdateView(generics.RetrieveUpdateAPIView):
-    serializer_class = SenseSerializer
-    permission_classes = [IsAuthenticated]
-    # permission_classes = [AllowAny]
-    def perform_update(self, serializer):
-        if serializer.is_valid():
-            serializer.save(
-                definition=self.request.data.get('definition'),
-            )
-        else:
-            print(serializer.errors)
-    
-    def get_queryset(self):
-        sense_id = self.kwargs.get('pk')
-        #queryset = Unit.objects.filter(sub_category_id=sub_category_id).prefetch_related('quizzes')
-        queryset = Sense.objects.filter(id=sense_id)
-        return queryset
+@api_view(["GET", "PUT", "PATCH"])
+@permission_classes([IsAuthenticated])
+def sense_detail(request, pk):
+    """A sense, or {definition}: changes its definition (VietDictionary)."""
+    if request.method == "GET":
+        return _pass("GET", f"/v1/senses/{pk}")
+    return _pass(request.method, f"/v1/senses/{pk}", _body(request))
 
 
 @api_view(["PATCH"])
 @permission_classes([IsAuthenticated])
 def update_part_of_speech(request, pk):
-    # Updates a PartOfSpeech's editable fields (name, video_url, pron_code, etc.).
-    try:
-        pos = PartOfSpeech.objects.get(id=pk)
-    except PartOfSpeech.DoesNotExist:
-        return Response({"error": "Part of speech not found."}, status=404)
-    changed = False
-    if 'name' in request.data:
-        name = (request.data.get('name') or '').strip()
-        if name:
-            pos.name = name
-            changed = True
-    if 'video_url' in request.data:
-        pos.video_url = request.data.get('video_url')
-        changed = True
-    if 'pron_code' in request.data:
-        pos.pron_code = request.data.get('pron_code')
-        changed = True
-    if 'amevar_pron' in request.data:
-        pos.amevar_pron = request.data.get('amevar_pron')
-        changed = True
-    if 'viet_pron_code' in request.data:
-        # Stored as a JSON-array string of alternatives. Accept either a list (from the editor)
-        # or an already-encoded string, and normalise to a JSON string.
-        value = request.data.get('viet_pron_code')
-        if isinstance(value, (list, tuple)):
-            pos.viet_pron_code = json.dumps(list(value), ensure_ascii=False)
-        else:
-            pos.viet_pron_code = value
-        changed = True
-    if 'viet_pron_code_standard' in request.data:
-        # The STANDARD (non-flapped) form; same JSON-array-string convention.
-        value = request.data.get('viet_pron_code_standard')
-        if isinstance(value, (list, tuple)):
-            pos.viet_pron_code_standard = json.dumps(list(value), ensure_ascii=False)
-        else:
-            pos.viet_pron_code_standard = value
-        changed = True
-    if changed:
-        pos.save()
-    return Response({
-        "id": pos.id,
-        "name": pos.name,
-        "video_url": pos.video_url,
-        "pron_code": pos.pron_code,
-        "amevar_pron": pos.amevar_pron,
-        "viet_pron_code": pos.viet_pron_code,
-        "viet_pron_code_standard": pos.viet_pron_code_standard,
-    })
+    """Changes a part of speech's name, video_url, pron_code, amevar_pron or Vietnamese codes
+    (VietDictionary)."""
+    return _pass("PATCH", f"/v1/parts-of-speech/{pk}", _body(request))
 
 
 @api_view(["PATCH"])
 @permission_classes([IsAuthenticated])
 def update_example(request, pk):
-    # Updates an example's sentence.
-    try:
-        example = Example.objects.get(id=pk)
-    except Example.DoesNotExist:
-        return Response({"error": "Example not found."}, status=404)
-    if 'sentence' in request.data:
-        example.sentence = request.data.get('sentence')
-        example.save()
-    return Response({"id": example.id, "sentence": example.sentence})
+    """Changes an example's sentence (VietDictionary)."""
+    return _pass("PATCH", f"/v1/examples/{pk}", _body(request))
 
 
 @api_view(['GET'])

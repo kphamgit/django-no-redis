@@ -239,10 +239,9 @@ def create_word_audio_view(request):
     except Exception as e:
         print("create_word_audio failed:", e)
         return Response({"error": f"Making the audio failed: {e}"}, status=502)
-    from api.models import DictEntry
-
-    entry = DictEntry.objects.filter(head_word__iexact=word).first()
-    result["audio_voices"] = entry.audio_voices if entry else []
+    if result["audio_voices"] is None:  # made, but VietDictionary couldn't record it
+        return Response({"error": "The audio was made, but the dictionary service (VietDictionary) could not "
+                                  "record it. Try again in a moment."}, status=503)
     return Response(result)
 
 
