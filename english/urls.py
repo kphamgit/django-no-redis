@@ -108,6 +108,8 @@ urlpatterns = [
     path("update-part-of-speech/<int:pk>/", views.update_part_of_speech, name="update-part-of-speech"),
     path("ipa-codes/", views.ipa_codes, name="ipa-codes"),
     path("longman-ipa/", views.longman_ipa, name="longman-ipa"),
+    path("sound-spellings/", views.sound_spellings, name="sound-spellings"),
+    path("sound-spellings/preview/", views.preview_sound_spellings, name="sound-spellings-preview"),
     path("examples/", views.create_example, name="example-create"),
     path("examples/<int:pk>/", views.update_example, name="example-update"),
 

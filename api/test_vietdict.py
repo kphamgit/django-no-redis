@@ -218,6 +218,19 @@ class DictionaryTests(TestCase):
         self.assertEqual([c[2] for c in service.calls], [{"word": "it"}])
         self.assertEqual(self.student.post("/english/longman-ipa/", {"word": "it"}, format="json").status_code, 403)
 
+    def test_sound_spellings_for_teachers(self):
+        service = self.serve({("GET", "/v1/sound-spellings"): (200, {"vowels": []}),
+                              ("PUT", "/v1/sound-spellings"): (400, {"error": "bad"}),
+                              ("POST", "/v1/sound-spellings/preview"): (200, {"changed": 1})})
+        url, body = "/english/sound-spellings/", {"changes": {"AE1": ["á"]}}
+        self.assertEqual(self.teacher.get(url).json(), {"vowels": []})
+        self.assertEqual(self.teacher.put(url, body, format="json").status_code, 400)
+        self.assertEqual(self.teacher.post(url + "preview/", body, format="json").json(), {"changed": 1})
+        self.assertEqual([c[2] for c in service.calls], [None, body, body])
+        self.assertEqual([self.student.get(url).status_code, self.student.put(url, body, format="json").status_code,
+                          self.student.post(url + "preview/", body, format="json").status_code], [403] * 3)
+        self.assertEqual(len(service.calls), 3)
+
     def test_a_card_from_a_sense(self):
         from api.models import Card
         service = self.serve({("GET", "/v1/senses/12/card"): (200, {"sense_id": 12, "head_word": "record",

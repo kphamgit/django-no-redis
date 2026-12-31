@@ -1537,6 +1537,22 @@ def longman_ipa(request):
     return _pass("POST", "/v1/longman-ipa", _body(request), timeout=90)
 
 
+@api_view(["GET", "PUT"])
+@permission_classes([IsAdminUser])
+def sound_spellings(request):
+    """How each sound is spelled in the Vietnamese codes, or {changes}: saves them (VietDictionary)."""
+    if request.method == "GET":
+        return _pass("GET", "/v1/sound-spellings")
+    return _pass("PUT", "/v1/sound-spellings", _body(request))
+
+
+@api_view(["POST"])
+@permission_classes([IsAdminUser])
+def preview_sound_spellings(request):
+    """{changes, words}: which words' codes the changes would change; saves nothing (VietDictionary)."""
+    return _pass("POST", "/v1/sound-spellings/preview", _body(request), timeout=20)
+
+
 @api_view(["PATCH"])
 @permission_classes([IsAuthenticated])
 def update_example(request, pk):
