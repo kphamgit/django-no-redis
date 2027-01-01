@@ -100,6 +100,8 @@ class Quiz(models.Model):
     # In milliseconds, like Question.timeout. Set (not null or 0): every question of the quiz uses it
     # instead of its own (students only: StudentQuestionSerializer).
     timeout = models.PositiveIntegerField(null=True, blank=True)
+    # A video quiz's transcript (plain text, as the teacher typed it); "" = none.
+    transcript = models.TextField(blank=True, default="")
 
     def __str__(self):
         return self.name
