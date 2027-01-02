@@ -170,7 +170,7 @@ class VideoSegmentSerializer(serializers.ModelSerializer):
     question_ids = serializers.SerializerMethodField()
     class Meta:
         model = VideoSegment
-        fields = ["id", "quiz_id", "segment_number", "start_time", "end_time", "question_ids"]
+        fields = ["id", "quiz_id", "segment_number", "start_time", "end_time", "listening_tip", "question_ids"]
 
     def get_question_ids(self, obj):     # will be automatically called to get the value for question_ids
         # Generate the question_ids string

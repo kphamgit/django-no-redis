@@ -827,15 +827,9 @@ class VideoSegmentEditView(generics.RetrieveUpdateAPIView):
     permission_classes = [IsAuthenticated]
 
     def perform_update(self, serializer):
-        if serializer.is_valid():
-            serializer.save(
-                start_time=self.request.data.get('start_time'),
-                end_time=self.request.data.get('end_time'),
-           
-            )
-        else:
-            print(serializer.errors)
-            
+        # Only the fields sent change (a PATCH of just listening_tip keeps the times).
+        serializer.save()
+
     def get_queryset(self):
         video_segment_id = self.kwargs.get('pk')
         #queryset = Unit.objects.filter(sub_category_id=sub_category_id).prefetch_related('quizzes')

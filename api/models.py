@@ -111,6 +111,8 @@ class VideoSegment(models.Model):
     segment_number = models.IntegerField(default=0)
     start_time = models.CharField(max_length=50, default="")  # in seconds
     end_time = models.CharField(max_length=50, default="")    # in seconds
+    # A short hint the teacher gives for listening to this segment; "" = none.
+    listening_tip = models.CharField(max_length=255, blank=True, default="")
 
     def __str__(self):
         return f"Segment from {self.start_time} to {self.end_time}"
