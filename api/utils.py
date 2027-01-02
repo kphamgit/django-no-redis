@@ -224,17 +224,21 @@ def check_dropdown(user_answer, answer_key, options):
     return {"error_flag": error, "score": score}
     #return user_answer.strip().lower() == answer_key.strip().lower()
 
+# A sentence scramble can accept several orders, saved in answer_key joined by "*" (e.g. "1/2/3/4*3/2/1/4"
+# when sentences 1 and 3 are the same line). Must match the note in the teacher app's New/Edit Question.
+SENTENCE_SCRAMBLE_ORDER_SEPARATOR = "*"
+
+def _normalize_order(order):
+    # "1 / 2/3 " -> "1/2/3"
+    return "/".join(part.strip() for part in (order or "").split("/")).lower()
+
 def check_sentence_scramble(user_answer, answer_key, options):
-    # Placeholder function to check sentence scramble answers
-    # print("in check_sentence_scramble... user_answer:", user_answer, " answer_key:", answer_key)
-    #return user_answer.strip().lower() == answer_key.strip().lower()
-    error = False
-    score = 0
-    if user_answer.strip().lower() == answer_key.strip().lower():
-        score += 5
-    else:
-        error = True
-    return {"error_flag": error, "score": score}
+    # The student's order (the sentences' original positions, "2/1/3/4") is correct when it's any of the
+    # accepted orders in answer_key.
+    accepted = {_normalize_order(order) for order in (answer_key or "").split(SENTENCE_SCRAMBLE_ORDER_SEPARATOR)}
+    accepted.discard("")
+    error = _normalize_order(user_answer) not in accepted
+    return {"error_flag": error, "score": 0 if error else 5}
 
 def _normalize_writing(text):
     # Ignore differences students can't see or don't control: line breaks and runs of spaces,
